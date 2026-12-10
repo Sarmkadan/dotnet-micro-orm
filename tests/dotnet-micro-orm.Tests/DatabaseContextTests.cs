@@ -198,4 +198,70 @@ public sealed class DatabaseContextTests
 
         provider.Should().Be(DatabaseProvider.SqlServer);
     }
+
+    [Fact]
+    public async Task ExecuteQueryAsync_InsideTransaction_SeesUncommittedRows()
+    {
+        await using var context = new DatabaseContext("Data Source=:memory:", DatabaseProvider.Sqlite);
+        await context.OpenAsync();
+        await context.ExecuteNonQueryAsync("CREATE TABLE Test (Id INTEGER PRIMARY KEY, Name TEXT)");
+        await context.BeginTransactionAsync(TransactionIsolationLevel.ReadCommitted);
+        await context.ExecuteNonQueryAsync("INSERT INTO Test (Id, Name) VALUES (1, 'Uncommitted')");
+
+        var results = await context.ExecuteQueryAsync("SELECT * FROM Test");
+
+        results.Should().HaveCount(1);
+        results[0]["Name"].Should().Be("Uncommitted");
+    }
+
+    [Fact]
+    public async Task ExecuteScalarAsync_InsideTransaction_SeesUncommittedRows()
+    {
+        await using var context = new DatabaseContext("Data Source=:memory:", DatabaseProvider.Sqlite);
+        await context.OpenAsync();
+        await context.ExecuteNonQueryAsync("CREATE TABLE Test (Id INTEGER PRIMARY KEY, Name TEXT)");
+        await context.BeginTransactionAsync(TransactionIsolationLevel.ReadCommitted);
+        await context.ExecuteNonQueryAsync("INSERT INTO Test (Id, Name) VALUES (1, 'Uncommitted')");
+
+        var count = await context.ExecuteScalarAsync("SELECT COUNT(*) FROM Test");
+
+        Convert.ToInt64(count).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_WithoutActiveTransaction_DoesNotThrow()
+    {
+        var context = new DatabaseContext("Data Source=:memory:", DatabaseProvider.Sqlite);
+        await context.OpenAsync();
+
+        var act = async () => await context.DisposeAsync();
+
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task DisposeAsync_WithActiveTransaction_RollsBackUncommittedRows()
+    {
+        // A shared-cache in-memory database stays alive while the observer connection is open,
+        // so the rows written inside the disposed context can be checked afterwards.
+        var connectionString = $"Data Source=DbCtxDispose_{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var observer = new SqliteConnection(connectionString);
+        await observer.OpenAsync();
+        await using (var setup = observer.CreateCommand())
+        {
+            setup.CommandText = "CREATE TABLE Test (Id INTEGER PRIMARY KEY, Name TEXT)";
+            await setup.ExecuteNonQueryAsync();
+        }
+
+        var context = new DatabaseContext(connectionString, DatabaseProvider.Sqlite);
+        await context.OpenAsync();
+        await context.BeginTransactionAsync(TransactionIsolationLevel.ReadCommitted);
+        await context.ExecuteNonQueryAsync("INSERT INTO Test (Id, Name) VALUES (1, 'RolledBack')");
+
+        await context.DisposeAsync();
+
+        await using var count = observer.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM Test";
+        Convert.ToInt64(await count.ExecuteScalarAsync()).Should().Be(0);
+    }
 }

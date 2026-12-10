@@ -138,11 +138,7 @@ public sealed class DatabaseContext : IDatabaseContext
             throw new ArgumentException("Query cannot be null or empty.", nameof(query));
 
         await OpenAsync();
-        await using var command = _connection!.CreateCommand();
-        command.CommandText = query;
-        command.CommandTimeout = Constants.OrmConstants.DefaultCommandTimeout;
-
-        ApplyParameters(command, parameters);
+        await using var command = CreateCommand(query, parameters);
 
         try
         {
@@ -169,11 +165,7 @@ public sealed class DatabaseContext : IDatabaseContext
 
         await OpenAsync();
 
-        await using var command = _connection!.CreateCommand();
-        command.CommandText = query;
-        command.CommandTimeout = Constants.OrmConstants.DefaultCommandTimeout;
-
-        ApplyParameters(command, parameters);
+        await using var command = CreateCommand(query, parameters);
 
         try
         {
@@ -213,12 +205,7 @@ public sealed class DatabaseContext : IDatabaseContext
             throw new ArgumentException("Query cannot be null or empty.", nameof(query));
 
         await OpenAsync();
-        await using var command = _connection!.CreateCommand();
-        command.CommandText = query;
-        command.CommandTimeout = Constants.OrmConstants.DefaultCommandTimeout;
-        command.Transaction = _transaction;
-
-        ApplyParameters(command, parameters);
+        await using var command = CreateCommand(query, parameters);
 
         try
         {
@@ -245,12 +232,7 @@ public sealed class DatabaseContext : IDatabaseContext
 
         await OpenAsync();
 
-        await using var command = _connection!.CreateCommand();
-        command.CommandText = query;
-        command.CommandTimeout = Constants.OrmConstants.DefaultCommandTimeout;
-        command.Transaction = _transaction;
-
-        ApplyParameters(command, parameters);
+        await using var command = CreateCommand(query, parameters);
 
         DbDataReader reader;
         try
@@ -369,6 +351,17 @@ public sealed class DatabaseContext : IDatabaseContext
         _ => throw new NotSupportedException($"Database provider {_provider} is not yet supported")
     };
 
+    private DbCommand CreateCommand(string query, Dictionary<string, object>? parameters)
+    {
+        var command = _connection!.CreateCommand();
+        command.CommandText = query;
+        command.CommandTimeout = Constants.OrmConstants.DefaultCommandTimeout;
+        command.Transaction = _transaction;
+
+        ApplyParameters(command, parameters);
+        return command;
+    }
+
     private void ApplyParameters(DbCommand command, Dictionary<string, object>? parameters)
     {
         if (parameters is null || parameters.Count == 0)
@@ -389,7 +382,17 @@ public sealed class DatabaseContext : IDatabaseContext
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
-        await RollbackAsync().ConfigureAwait(false);
+        if (_transaction is not null)
+        {
+            try
+            {
+                await RollbackAsync().ConfigureAwait(false);
+            }
+            catch (OrmException)
+            {
+                // Best-effort rollback during disposal; the connection is still closed and disposed below.
+            }
+        }
         await CloseAsync().ConfigureAwait(false);
         _connection?.Dispose();
         _transaction?.Dispose();
