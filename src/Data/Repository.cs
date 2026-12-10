@@ -335,15 +335,26 @@ public class Repository<T> : IRepository<T> where T : BaseEntity, new()
     // Paged query with total count
     public async Task<(List<T> Items, int TotalCount)> GetPagedWithCountAsync(int pageNumber, int pageSize, Expression<Func<T, bool>>? predicate = null)
     {
-        var totalCount = await CountAsync(predicate);
+        if (pageNumber < 1)
+            throw new ArgumentOutOfRangeException(nameof(pageNumber), "Page number must be greater than 0.");
+        if (pageSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(pageSize), "Page size must be greater than 0.");
+
         var offset = (pageNumber - 1) * pageSize;
+
+        // The predicate is evaluated in memory, so filter first and page the matches;
+        // paging the raw table before filtering would return short pages and the wrong rows.
+        if (predicate is not null)
+        {
+            var filtered = await GetAsync(predicate);
+            return (filtered.Skip(offset).Take(pageSize).ToList(), filtered.Count);
+        }
+
+        var totalCount = await CountAsync();
 
         var query = $"SELECT * FROM [{_schema}].[{_tableName}] ORDER BY [Id] OFFSET {offset} ROWS FETCH NEXT {pageSize} ROWS ONLY";
         var results = await _context.ExecuteQueryAsync(query);
         var entities = results.Select(MapToEntity).ToList();
-
-        if (predicate is not null)
-            entities = entities.AsQueryable().Where(predicate).ToList();
 
         return (entities, totalCount);
     }

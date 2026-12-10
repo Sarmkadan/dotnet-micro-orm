@@ -334,4 +334,76 @@ public sealed class RepositoryTests
 
         result.Should().BeFalse();
     }
+
+    /// <summary>
+    /// Tests that <see cref="Repository{T}.GetPagedWithCountAsync"/> applies the predicate before paging,
+    /// so the requested page contains the matching rows at that offset rather than rows from the raw table.
+    /// </summary>
+    [Fact]
+    public async Task GetPagedWithCountAsync_WithPredicate_ReturnsSecondPageOfMatchingRows()
+    {
+        SetupUsersTable(10);
+
+        var (items, _) = await _repository.GetPagedWithCountAsync(2, 2, u => u.IsEmailVerified);
+
+        items.Select(u => u.Id).Should().Equal(6, 8);
+    }
+
+    /// <summary>
+    /// Tests that <see cref="Repository{T}.GetPagedWithCountAsync"/> reports the number of entities matching the predicate
+    /// as <c>TotalCount</c>, not the size of the raw table or the size of the returned page.
+    /// </summary>
+    [Fact]
+    public async Task GetPagedWithCountAsync_WithPredicate_ReturnsTotalCountOfMatchingRows()
+    {
+        SetupUsersTable(10);
+
+        var (items, totalCount) = await _repository.GetPagedWithCountAsync(1, 2, u => u.IsEmailVerified);
+
+        totalCount.Should().Be(5);
+        items.Select(u => u.Id).Should().Equal(2, 4);
+    }
+
+    /// <summary>
+    /// Tests that <see cref="Repository{T}.GetPagedWithCountAsync"/> throws an <see cref="ArgumentOutOfRangeException"/>
+    /// when the page number is zero.
+    /// </summary>
+    [Fact]
+    public async Task GetPagedWithCountAsync_WithPageNumberZero_ThrowsArgumentOutOfRangeException()
+    {
+        var act = () => _repository.GetPagedWithCountAsync(0, 2);
+
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>().WithParameterName("pageNumber");
+    }
+
+    /// <summary>
+    /// Tests that <see cref="Repository{T}.GetPagedWithCountAsync"/> throws an <see cref="ArgumentOutOfRangeException"/>
+    /// when the page size is zero.
+    /// </summary>
+    [Fact]
+    public async Task GetPagedWithCountAsync_WithPageSizeZero_ThrowsArgumentOutOfRangeException()
+    {
+        var act = () => _repository.GetPagedWithCountAsync(1, 0);
+
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>().WithParameterName("pageSize");
+    }
+
+    /// <summary>
+    /// Configures the mocked context to return <paramref name="count"/> users with ascending IDs,
+    /// where only even IDs have a verified email.
+    /// </summary>
+    private void SetupUsersTable(int count)
+    {
+        var rows = Enumerable.Range(1, count)
+            .Select(id => new Dictionary<string, object>
+            {
+                { "Id", id }, { "Username", $"user{id}" }, { "Email", $"user{id}@example.com" },
+                { "PasswordHash", $"hash{id}" }, { "IsActive", true }, { "IsEmailVerified", id % 2 == 0 },
+                { "Version", 1 }, { "CreatedDate", DateTime.UtcNow }
+            })
+            .ToList();
+
+        _contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+            .ReturnsAsync(rows);
+    }
 }
