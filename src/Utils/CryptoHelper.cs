@@ -28,6 +28,11 @@ public static class CryptoHelper
     private const int DefaultTokenLength = 32;
     private const int MinKeyLength = 32;
 
+    // AES-GCM envelope: version | nonce | tag | ciphertext
+    private const byte GcmFormatVersion = 0x02;
+    private const int GcmNonceLength = 12;
+    private const int GcmTagLength = 16;
+
     /// <summary>
     /// Creates a salted hash of a password using PBKDF2-SHA256
     /// Returns base64-encoded salt + hash for storage in database
@@ -132,12 +137,12 @@ public static class CryptoHelper
     }
 
     /// <summary>
-    /// Encrypts a string using AES-256-CBC with random IV
-    /// Returns base64-encoded IV + ciphertext
+    /// Encrypts a string using AES-256-GCM with a random 12-byte nonce.
+    /// Returns base64-encoded version byte (0x02) + nonce + 16-byte authentication tag + ciphertext
     /// </summary>
     /// <param name="plaintext">The plaintext to encrypt.</param>
-    /// <param name="key">The encryption key. Must be at least <see cref="MinKeyLength"/> characters; the first <see cref="MinKeyLength"/> are used as the 256-bit key.</param>
-    /// <returns>A base64-encoded string containing the IV and ciphertext.</returns>
+    /// <param name="key">The encryption key. Must be at least <see cref="MinKeyLength"/> characters; the whole string is hashed with SHA-256 to derive the 256-bit key.</param>
+    /// <returns>A base64-encoded string containing the version, nonce, tag and ciphertext.</returns>
     /// <exception cref="ArgumentException">Thrown when <paramref name="plaintext"/> is empty, or <paramref name="key"/> is null or shorter than <see cref="MinKeyLength"/> characters.</exception>
     public static string EncryptAes256(string plaintext, string key)
     {
@@ -148,38 +153,37 @@ public static class CryptoHelper
         if (string.IsNullOrEmpty(key) || key.Length < MinKeyLength)
             throw new ArgumentException($"Key must be at least {MinKeyLength} characters", nameof(key));
 
-        var keyBytes = Encoding.UTF8.GetBytes(key[..MinKeyLength]); // Use first MinKeyLength chars as 256-bit key
+        var keyBytes = DeriveGcmKey(key);
+        var nonce = new byte[GcmNonceLength];
+        RandomNumberGenerator.Fill(nonce);
 
-        using (var aes = Aes.Create())
+        var plainBytes = Encoding.UTF8.GetBytes(plaintext);
+        var ciphertextBytes = new byte[plainBytes.Length];
+        var tag = new byte[GcmTagLength];
+
+        using (var aes = new AesGcm(keyBytes, GcmTagLength))
         {
-            aes.Mode = CipherMode.CBC;
-            aes.Padding = PaddingMode.PKCS7;
-            aes.GenerateIV();
-
-            using (var encryptor = aes.CreateEncryptor(keyBytes, aes.IV))
-            using (var ms = new MemoryStream())
-            {
-                ms.Write(aes.IV, 0, aes.IV.Length);
-
-                using (var cs = new CryptoStream(ms, encryptor, CryptoStreamMode.Write))
-                {
-                    var plainBytes = Encoding.UTF8.GetBytes(plaintext);
-                    cs.Write(plainBytes, 0, plainBytes.Length);
-                    cs.FlushFinalBlock();
-                }
-
-                return Convert.ToBase64String(ms.ToArray());
-            }
+            aes.Encrypt(nonce, plainBytes, ciphertextBytes, tag);
         }
+
+        var output = new byte[1 + GcmNonceLength + GcmTagLength + ciphertextBytes.Length];
+        output[0] = GcmFormatVersion;
+        Buffer.BlockCopy(nonce, 0, output, 1, GcmNonceLength);
+        Buffer.BlockCopy(tag, 0, output, 1 + GcmNonceLength, GcmTagLength);
+        Buffer.BlockCopy(ciphertextBytes, 0, output, 1 + GcmNonceLength + GcmTagLength, ciphertextBytes.Length);
+
+        return Convert.ToBase64String(output);
     }
 
     /// <summary>
-    /// Decrypts an AES-256-CBC encrypted string created by EncryptAes256
+    /// Decrypts a string created by EncryptAes256 and verifies its authentication tag.
+    /// Input without the 0x02 version prefix is decrypted with the legacy unauthenticated AES-256-CBC scheme.
     /// </summary>
-    /// <param name="ciphertext">The base64-encoded IV + ciphertext to decrypt.</param>
-    /// <param name="key">The encryption key. Must be at least <see cref="MinKeyLength"/> characters; the first <see cref="MinKeyLength"/> are used as the 256-bit key.</param>
+    /// <param name="ciphertext">The base64-encoded ciphertext to decrypt.</param>
+    /// <param name="key">The encryption key. Must be at least <see cref="MinKeyLength"/> characters; the whole string is hashed with SHA-256 to derive the 256-bit key.</param>
     /// <returns>The decrypted plaintext string.</returns>
     /// <exception cref="ArgumentException">Thrown when <paramref name="ciphertext"/> is empty, or <paramref name="key"/> is null or shorter than <see cref="MinKeyLength"/> characters.</exception>
+    /// <exception cref="CryptographicException">Thrown when the authentication tag does not verify (tampered data or wrong key) or the payload is truncated.</exception>
     public static string DecryptAes256(string ciphertext, string key)
     {
         ArgumentNullException.ThrowIfNull(ciphertext);
@@ -189,8 +193,44 @@ public static class CryptoHelper
         if (string.IsNullOrEmpty(key) || key.Length < MinKeyLength)
             throw new ArgumentException($"Key must be at least {MinKeyLength} characters", nameof(key));
 
-        var keyBytes = Encoding.UTF8.GetBytes(key[..MinKeyLength]);
         var ciphertextBytes = Convert.FromBase64String(ciphertext);
+
+        if (ciphertextBytes.Length > 0 && ciphertextBytes[0] != GcmFormatVersion)
+            return DecryptLegacyAes256Cbc(ciphertextBytes, key);
+
+        var headerLength = 1 + GcmNonceLength + GcmTagLength;
+        if (ciphertextBytes.Length <= headerLength)
+            throw new CryptographicException("Ciphertext is truncated.");
+
+        var nonce = new byte[GcmNonceLength];
+        var tag = new byte[GcmTagLength];
+        var encrypted = new byte[ciphertextBytes.Length - headerLength];
+        Buffer.BlockCopy(ciphertextBytes, 1, nonce, 0, GcmNonceLength);
+        Buffer.BlockCopy(ciphertextBytes, 1 + GcmNonceLength, tag, 0, GcmTagLength);
+        Buffer.BlockCopy(ciphertextBytes, headerLength, encrypted, 0, encrypted.Length);
+
+        var plainBytes = new byte[encrypted.Length];
+        using (var aes = new AesGcm(DeriveGcmKey(key), GcmTagLength))
+        {
+            // Throws CryptographicException when the tag does not match.
+            aes.Decrypt(nonce, encrypted, tag, plainBytes);
+        }
+
+        return Encoding.UTF8.GetString(plainBytes);
+    }
+
+    /// <summary>
+    /// Derives the 256-bit AES-GCM key from the full key string.
+    /// </summary>
+    private static byte[] DeriveGcmKey(string key) => SHA256.HashData(Encoding.UTF8.GetBytes(key));
+
+    /// <summary>
+    /// Obsolete: decrypts the AES-256-CBC format (base64 IV + ciphertext, no MAC) written by versions before the AES-GCM change.
+    /// The first <see cref="MinKeyLength"/> characters are used as the raw key. Unauthenticated; kept only to read existing data.
+    /// </summary>
+    private static string DecryptLegacyAes256Cbc(byte[] ciphertextBytes, string key)
+    {
+        var keyBytes = Encoding.UTF8.GetBytes(key[..MinKeyLength]);
 
         using (var aes = Aes.Create())
         {

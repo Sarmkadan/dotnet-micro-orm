@@ -5,6 +5,13 @@
 
 # Changelog
 
+## [Unreleased]
+### Changed
+- `CryptoHelper.EncryptAes256` now uses AES-256-GCM with a random 12-byte nonce and a 16-byte tag, output `0x02 | nonce | tag | ciphertext` (base64). `DecryptAes256` verifies the tag and throws `CryptographicException` on tampering or a wrong key.
+- The AES key is now the SHA-256 hash of the full key string instead of its first 32 characters. Non-ASCII keys longer than 32 bytes no longer fail.
+- **Breaking:** ciphertext produced by the new version cannot be read by older versions.
+- Legacy AES-256-CBC ciphertext (no version prefix) is still decrypted, but that path is unauthenticated and obsolete; re-encrypt stored data.
+
 ## [2.0.2] - 2026-05-21
 ### Fixed
 - Fix compiled expression cache growing unbounded with dynamic queries
