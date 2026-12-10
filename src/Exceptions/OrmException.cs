@@ -95,14 +95,80 @@ public sealed class EntityValidationException : OrmException
 }
 
 /// <summary>
-/// Thrown when concurrency conflict occurs
+/// Thrown when concurrency conflict occurs during an update or delete operation.
 /// </summary>
 public sealed class ConcurrencyException : OrmException
 {
-    public ConcurrencyException(string message, object? entityKey = null)
+    /// <summary>
+    /// Gets the expected concurrency token value (the value the entity had when loaded).
+    /// </summary>
+    public object? ExpectedValue { get; }
+
+    /// <summary>
+    /// Gets the actual concurrency token value from the database (the current value).
+    /// </summary>
+    public object? ActualValue { get; }
+
+    /// <summary>
+    /// Gets the entity key (typically the primary key value) that caused the conflict.
+    /// </summary>
+    public object? EntityKey { get; }
+
+    /// <summary>
+    /// Gets the entity type name that caused the conflict.
+    /// </summary>
+    public string? EntityType { get; }
+
+    /// <summary>
+    /// Creates a new instance of <see cref="ConcurrencyException"/>.
+    /// </summary>
+    /// <param name="message">Human-readable description of the conflict.</param>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="message"/> is null or empty.</exception>
+    public ConcurrencyException(string message)
         : base(message, "CONCURRENCY_CONFLICT")
     {
+        ArgumentException.ThrowIfNullOrEmpty(message);
+    }
+
+    /// <summary>
+    /// Creates a new <see cref="ConcurrencyException"/> with an entity key.
+    /// </summary>
+    /// <param name="message">Human-readable description of the conflict.</param>
+    /// <param name="entityKey">The entity key (typically primary key) that caused the conflict.</param>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="message"/> is null or empty.</exception>
+    public ConcurrencyException(string message, object? entityKey = null)
+        : this(message)
+    {
+        EntityKey = entityKey;
+
         if (entityKey is not null)
             WithContext("EntityKey", entityKey);
+    }
+
+    /// <summary>
+    /// Creates a new <see cref="ConcurrencyException"/> with expected and actual values.
+    /// </summary>
+    /// <param name="message">Human-readable description of the conflict.</param>
+    /// <param name="expectedValue">The expected concurrency token value (value when entity was loaded).</param>
+    /// <param name="actualValue">The actual concurrency token value from the database.</param>
+    /// <param name="entityKey">The entity key (typically primary key) that caused the conflict.</param>
+    /// <param name="entityType">The entity type name that caused the conflict.</param>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="message"/> is null or empty.</exception>
+    public ConcurrencyException(string message, object? expectedValue, object? actualValue, object? entityKey = null, string? entityType = null)
+        : this(message)
+    {
+        ExpectedValue = expectedValue;
+        ActualValue = actualValue;
+        EntityKey = entityKey;
+        EntityType = entityType;
+
+        if (entityKey is not null)
+            WithContext("EntityKey", entityKey);
+        if (entityType is not null)
+            WithContext("EntityType", entityType);
+        if (expectedValue is not null)
+            WithContext("ExpectedValue", expectedValue);
+        if (actualValue is not null)
+            WithContext("ActualValue", actualValue);
     }
 }

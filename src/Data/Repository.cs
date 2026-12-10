@@ -12,6 +12,16 @@ using DotnetMicroOrm.Domain.Models;
 using DotnetMicroOrm.Exceptions;
 
 /// <summary>
+/// Delegate for handling concurrency conflicts during update or delete operations.
+/// </summary>
+/// <typeparam name="T">The entity type.</typeparam>
+/// <param name="entity">The entity that caused the conflict.</param>
+/// <param name="exception">The concurrency exception with expected/actual values.</param>
+/// <param name="cancellationToken">Cancellation token for the retry operation.</param>
+/// <returns>The reloaded entity to retry the operation with, or null to abort and rethrow the exception.</returns>
+public delegate Task<T?> ConcurrencyConflictHandler<T>(T entity, ConcurrencyException exception, CancellationToken cancellationToken) where T : BaseEntity;
+
+/// <summary>
 /// Generic base repository with CRUD and query operations
 /// </summary>
 public class Repository<T> : IRepository<T> where T : BaseEntity, new()
@@ -118,6 +128,24 @@ public class Repository<T> : IRepository<T> where T : BaseEntity, new()
     // Updates entity
     public async Task<T> UpdateAsync(T entity)
     {
+        return await UpdateAsync(entity, default, null);
+    }
+
+    /// <summary>
+    /// Updates an entity with optimistic concurrency control and optional conflict resolution.
+    /// </summary>
+    /// <param name="entity">The entity to update.</param>
+    /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
+    /// <param name="onConcurrencyConflict">
+    /// An optional callback that is invoked when a concurrency conflict is detected (0 rows affected).
+    /// The callback receives the entity, the <see cref="ConcurrencyException"/>, and a cancellation token.
+    /// Return the reloaded entity to retry the update, or return null to abort and rethrow the exception.
+    /// </param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="entity"/> is null.</exception>
+    /// <exception cref="EntityValidationException">Thrown when entity validation fails.</exception>
+    /// <exception cref="ConcurrencyException">Thrown when a concurrency conflict is detected and the callback returns null.</exception>
+    public async Task<T> UpdateAsync(T entity, CancellationToken cancellationToken, ConcurrencyConflictHandler<T>? onConcurrencyConflict = null)
+    {
         ArgumentNullException.ThrowIfNull(entity);
 
         entity.Validate(out var errors);
@@ -137,13 +165,14 @@ public class Repository<T> : IRepository<T> where T : BaseEntity, new()
 
         // Concurrency token handling
         var concurrencyTokenInfo = GetConcurrencyTokenColumn();
+        object? originalConcurrencyValue = null;
         if (concurrencyTokenInfo.PropertyName is not null)
         {
             var concurrencyProperty = typeof(T).GetProperty(concurrencyTokenInfo.PropertyName);
             if (concurrencyProperty is null)
                 throw new OrmException($"Concurrency token property '{concurrencyTokenInfo.PropertyName}' not found on entity.");
 
-            var originalConcurrencyValue = concurrencyProperty.GetValue(entity);
+            originalConcurrencyValue = concurrencyProperty.GetValue(entity);
             if (originalConcurrencyValue is null)
                 throw new OrmException($"Concurrency token '{concurrencyTokenInfo.PropertyName}' cannot be null for entity with Id {idValue}.");
 
@@ -164,8 +193,21 @@ public class Repository<T> : IRepository<T> where T : BaseEntity, new()
         {
             if (concurrencyTokenInfo.PropertyName is not null)
             {
-                throw new ConcurrencyException($"Concurrency conflict detected for entity {typeof(T).Name} with Id {idValue}. The entity may have been modified or deleted by another user.")
-                    .WithContext("EntityType", typeof(T).Name)
+                var concurrencyException = new ConcurrencyException(
+                    $"Concurrency conflict detected for entity {typeof(T).Name} with Id {idValue}. The entity may have been modified or deleted by another user.",
+                    expectedValue: originalConcurrencyValue,
+                    actualValue: originalConcurrencyValue!,
+                    entityKey: idValue,
+                    entityType: typeof(T).Name
+                );
+
+                // Invoke the conflict resolution callback if provided
+                if (onConcurrencyConflict is not null)
+                {
+                    return await onConcurrencyConflict(entity, concurrencyException, cancellationToken);
+                }
+
+                throw concurrencyException.WithContext("EntityType", typeof(T).Name)
                     .WithContext("EntityId", idValue!);
             }
             throw new OrmException($"Entity {typeof(T).Name} with Id {idValue} not found for update.");
@@ -193,6 +235,24 @@ public class Repository<T> : IRepository<T> where T : BaseEntity, new()
     // Deletes entity
     public async Task<bool> DeleteAsync(T entity)
     {
+        return await DeleteAsync(entity, default, null);
+    }
+
+    /// <summary>
+    /// Deletes an entity with optimistic concurrency control and optional conflict resolution.
+    /// </summary>
+    /// <param name="entity">The entity to delete.</param>
+    /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
+    /// <param name="onConcurrencyConflict">
+    /// An optional callback that is invoked when a concurrency conflict is detected (0 rows affected).
+    /// The callback receives the entity, the <see cref="ConcurrencyException"/>, and a cancellation token.
+    /// Return the reloaded entity to retry the delete, or return null to abort and rethrow the exception.
+    /// </param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="entity"/> is null.</exception>
+    /// <exception cref="OrmException">Thrown when the entity is not found for delete.</exception>
+    /// <exception cref="ConcurrencyException">Thrown when a concurrency conflict is detected and the callback returns null.</exception>
+    public async Task<bool> DeleteAsync(T entity, CancellationToken cancellationToken, ConcurrencyConflictHandler<T>? onConcurrencyConflict = null)
+    {
         ArgumentNullException.ThrowIfNull(entity);
 
         var idProperty = typeof(T).GetProperty("Id") ?? throw new OrmException("Entity must have Id property for Delete operations");
@@ -203,13 +263,14 @@ public class Repository<T> : IRepository<T> where T : BaseEntity, new()
 
         // Concurrency token handling
         var concurrencyTokenInfo = GetConcurrencyTokenColumn();
+        object? originalConcurrencyValue = null;
         if (concurrencyTokenInfo.PropertyName is not null)
         {
             var concurrencyProperty = typeof(T).GetProperty(concurrencyTokenInfo.PropertyName);
             if (concurrencyProperty is null)
                 throw new OrmException($"Concurrency token property '{concurrencyTokenInfo.PropertyName}' not found on entity.");
 
-            var originalConcurrencyValue = concurrencyProperty.GetValue(entity);
+            originalConcurrencyValue = concurrencyProperty.GetValue(entity);
             if (originalConcurrencyValue is null)
                 throw new OrmException($"Concurrency token '{concurrencyTokenInfo.PropertyName}' cannot be null for entity with Id {idValue}.");
 
@@ -223,8 +284,30 @@ public class Repository<T> : IRepository<T> where T : BaseEntity, new()
         {
             if (concurrencyTokenInfo.PropertyName is not null)
             {
-                throw new ConcurrencyException($"Concurrency conflict detected for entity {typeof(T).Name} with Id {idValue}. The entity may have been modified or deleted by another user.")
-                    .WithContext("EntityType", typeof(T).Name)
+                var concurrencyException = new ConcurrencyException(
+                    $"Concurrency conflict detected for entity {typeof(T).Name} with Id {idValue}. The entity may have been modified or deleted by another user.",
+                    expectedValue: originalConcurrencyValue,
+                    actualValue: originalConcurrencyValue!,
+                    entityKey: idValue,
+                    entityType: typeof(T).Name
+                );
+
+                // Invoke the conflict resolution callback if provided
+                if (onConcurrencyConflict is not null)
+                {
+                    // For delete, we return the entity to allow retry, but since delete returns bool,
+                    // we'll rethrow the exception after the callback
+                    var result = await onConcurrencyConflict(entity, concurrencyException, cancellationToken);
+                    if (result is not null)
+                    {
+                        // Entity was reloaded, retry the delete
+                        return await DeleteAsync(result, cancellationToken, onConcurrencyConflict);
+                    }
+                    throw concurrencyException.WithContext("EntityType", typeof(T).Name)
+                        .WithContext("EntityId", idValue!);
+                }
+
+                throw concurrencyException.WithContext("EntityType", typeof(T).Name)
                     .WithContext("EntityId", idValue!);
             }
             return false;
