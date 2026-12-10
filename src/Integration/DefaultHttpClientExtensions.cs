@@ -144,6 +144,7 @@ public static class DefaultHttpClientExtensions
     /// <returns>HTTP response data.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="client"/> is null.</exception>
     /// <exception cref="ArgumentException">Thrown if <paramref name="url"/> is null or empty.</exception>
+    /// <exception cref="NotSupportedException">Thrown immediately, without retrying, if the HTTP method is not GET, POST, PUT or DELETE.</exception>
     public static async Task<HttpResponseData> SendWithRetryAsync(
         this DefaultHttpClient client,
         string url,
@@ -185,6 +186,11 @@ public static class DefaultHttpClientExtensions
                     default:
                         throw new NotSupportedException($"HTTP method {method.Method} is not supported");
                 }
+            }
+            catch (NotSupportedException)
+            {
+                // An unsupported method is a caller error, not a transient failure: never retry it.
+                throw;
             }
             catch (Exception ex)
             {

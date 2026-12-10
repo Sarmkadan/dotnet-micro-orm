@@ -331,8 +331,11 @@ public sealed class CoreRepositoryTests
 	public async Task CountAsync_WithPredicate_ReturnsCorrectCount()
 	{
 		// Arrange
-		_contextMock.Setup(c => c.ExecuteScalarAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
-			.ReturnsAsync(7L);
+		var products = Enumerable.Range(1, 7)
+			.Select(id => ProductRow(id, $"ACT{id:000}", isActive: true))
+			.ToList();
+		_contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+			.ReturnsAsync(products);
 
 		// Act
 		var result = await _repository.CountAsync(p => p.IsActive);
@@ -365,8 +368,8 @@ public sealed class CoreRepositoryTests
 	public async Task ExistsAsync_WithExistingProduct_ReturnsTrue()
 	{
 		// Arrange
-		_contextMock.Setup(c => c.ExecuteScalarAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
-			.ReturnsAsync(1L);
+		_contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+			.ReturnsAsync([ProductRow(1, "EXIST001", isActive: true)]);
 
 		// Act
 		var result = await _repository.ExistsAsync(p => p.Sku == "EXIST001");
@@ -382,8 +385,8 @@ public sealed class CoreRepositoryTests
 	public async Task ExistsAsync_WithNonExistingProduct_ReturnsFalse()
 	{
 		// Arrange
-		_contextMock.Setup(c => c.ExecuteScalarAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
-			.ReturnsAsync(0L);
+		_contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+			.ReturnsAsync([ProductRow(1, "OTHER001", isActive: true)]);
 
 		// Act
 		var result = await _repository.ExistsAsync(p => p.Sku == "NONEXIST");
@@ -482,4 +485,19 @@ public sealed class CoreRepositoryTests
 		items[0].Sku.Should().Be("PAGECOUNT001");
 		totalCount.Should().Be(25);
 	}
+
+	private static Dictionary<string, object> ProductRow(int id, string sku, bool isActive) => new()
+	{
+		{ "Id", id },
+		{ "Sku", sku },
+		{ "Name", $"Product {id}" },
+		{ "Description", DBNull.Value },
+		{ "Price", 15.99m },
+		{ "CostPrice", DBNull.Value },
+		{ "CategoryId", 1 },
+		{ "StockQuantity", 50 },
+		{ "IsActive", isActive },
+		{ "CreatedDate", DateTime.UtcNow },
+		{ "ModifiedDate", DBNull.Value }
+	};
 }

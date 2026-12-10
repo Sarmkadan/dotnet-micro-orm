@@ -177,8 +177,7 @@ public sealed class RepositoryTests
     [Fact]
     public async Task CountAsync_WithPredicate_ReturnsCorrectCount()
     {
-        _contextMock.Setup(c => c.ExecuteScalarAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
-            .ReturnsAsync(5L);
+        SetupUsersTable(5);
 
         var result = await _repository.CountAsync(u => u.IsActive);
 
@@ -207,10 +206,9 @@ public sealed class RepositoryTests
     [Fact]
     public async Task ExistsAsync_WithExistingEntity_ReturnsTrue()
     {
-        _contextMock.Setup(c => c.ExecuteScalarAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
-            .ReturnsAsync(1L);
+        SetupUsersTable(3);
 
-        var result = await _repository.ExistsAsync(u => u.Username == "admin");
+        var result = await _repository.ExistsAsync(u => u.Username == "user1");
 
         result.Should().BeTrue();
     }
@@ -222,8 +220,7 @@ public sealed class RepositoryTests
     [Fact]
     public async Task ExistsAsync_WithNonExistingEntity_ReturnsFalse()
     {
-        _contextMock.Setup(c => c.ExecuteScalarAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
-            .ReturnsAsync(0L);
+        SetupUsersTable(3);
 
         var result = await _repository.ExistsAsync(u => u.Username == "nonexistent");
 

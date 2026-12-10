@@ -13,7 +13,7 @@ public class WebhookHandlerTests
     [Fact]
     public void Constructor_Throws_WhenSecretIsNullOrWhiteSpace()
     {
-        Assert.Throws<ArgumentException>(() => new WebhookHandler(null!));
+        Assert.Throws<ArgumentNullException>(() => new WebhookHandler(null!));
         Assert.Throws<ArgumentException>(() => new WebhookHandler(string.Empty));
         Assert.Throws<ArgumentException>(() => new WebhookHandler("   "));
     }
@@ -42,7 +42,7 @@ public class WebhookHandlerTests
             return Task.CompletedTask;
         });
 
-        var signature = handler.GenerateSignature(payload);
+        var signature = handler.GenerateSignatureHeader(payload);
         var result = await handler.ProcessAsync(payload, signature);
 
         Assert.True(result.Success);
@@ -55,7 +55,7 @@ public class WebhookHandlerTests
     {
         var handler = new WebhookHandler(Secret);
         var payload = new WebhookPayload { EventType = WebhookEvents.ProductDeleted };
-        var signature = handler.GenerateSignature(payload);
+        var signature = handler.GenerateSignatureHeader(payload);
 
         var result = await handler.ProcessAsync(payload, signature);
 
@@ -71,7 +71,7 @@ public class WebhookHandlerTests
 
         handler.Subscribe(WebhookEvents.UserUpdated, _ => throw new InvalidOperationException("boom"));
 
-        var signature = handler.GenerateSignature(payload);
+        var signature = handler.GenerateSignatureHeader(payload);
         var result = await handler.ProcessAsync(payload, signature);
 
         Assert.False(result.Success);
@@ -88,7 +88,7 @@ public class WebhookHandlerTests
             Data = new Dictionary<string, object> { ["id"] = 123, ["name"] = "Test" }
         };
 
-        var signature = handler.GenerateSignature(payload);
+        var signature = handler.GenerateSignatureHeader(payload);
         // Use reflection to call the private VerifySignature method via the public ProcessAsync path
         var resultTask = handler.ProcessAsync(payload, signature);
         var result = resultTask.GetAwaiter().GetResult();

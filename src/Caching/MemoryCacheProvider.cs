@@ -532,19 +532,11 @@ public sealed class MemoryCacheProvider : ICacheProvider
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        await _cleanupSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // CleanupExpiredEntriesAsync takes _cleanupSemaphore itself; the semaphore is not reentrant,
+        // so acquiring it here as well would deadlock.
+        await CleanupExpiredEntriesAsync(default).ConfigureAwait(false);
 
-        try
-        {
-            // Clean up expired entries first
-            await CleanupExpiredEntriesAsync(default).ConfigureAwait(false);
-
-            return _cache.Count;
-        }
-        finally
-        {
-            _cleanupSemaphore.Release();
-        }
+        return _cache.Count;
     }
 
     /// <summary>

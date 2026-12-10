@@ -31,7 +31,7 @@ public sealed class WebhookHandlerExtensionsTests : IDisposable
     {
         WebhookHandler? handler = null;
         var payload = _handler.CreatePayload(WebhookEvents.UserCreated);
-        var signature = _handler.GenerateSignature(payload);
+        var signature = _handler.GenerateSignatureHeader(payload);
 
         await Assert.ThrowsAsync<ArgumentNullException>(() =>
             WebhookHandlerExtensions.ProcessWithRetryAsync(handler!, payload, signature));
@@ -41,7 +41,7 @@ public sealed class WebhookHandlerExtensionsTests : IDisposable
     public async Task ProcessWithRetryAsync_WithNullPayload_ThrowsArgumentNullException()
     {
         var payload = (WebhookPayload)null!;
-        var signature = _handler.GenerateSignature(payload);
+        const string signature = "t=0,v1=unused";
 
         await Assert.ThrowsAsync<ArgumentNullException>(() =>
             _handler.ProcessWithRetryAsync(payload, signature));
@@ -63,7 +63,7 @@ public sealed class WebhookHandlerExtensionsTests : IDisposable
     public async Task ProcessWithRetryAsync_OnSuccess_ReturnsSuccessfulResult()
     {
         var payload = _handler.CreatePayload(WebhookEvents.UserCreated, new Dictionary<string, object> { ["id"] = 123 });
-        var signature = _handler.GenerateSignature(payload);
+        var signature = _handler.GenerateSignatureHeader(payload);
 
         var result = await _handler.ProcessWithRetryAsync(payload, signature, maxRetries: 3, retryDelayMs: 10);
 
@@ -77,7 +77,7 @@ public sealed class WebhookHandlerExtensionsTests : IDisposable
     public async Task ProcessWithRetryAsync_OnTransientFailure_RetriesAndSucceeds()
     {
         var payload = _handler.CreatePayload(WebhookEvents.UserCreated);
-        var signature = _handler.GenerateSignature(payload);
+        var signature = _handler.GenerateSignatureHeader(payload);
         int callCount = 0;
 
         // Subscribe a handler that fails twice then succeeds
@@ -100,7 +100,7 @@ public sealed class WebhookHandlerExtensionsTests : IDisposable
     public async Task ProcessWithRetryAsync_OnPermanentFailure_ReturnsFailureAfterMaxRetries()
     {
         var payload = _handler.CreatePayload(WebhookEvents.UserCreated);
-        var signature = _handler.GenerateSignature(payload);
+        var signature = _handler.GenerateSignatureHeader(payload);
         int callCount = 0;
 
         // Subscribe a handler that always fails

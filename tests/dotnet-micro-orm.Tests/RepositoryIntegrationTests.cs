@@ -321,8 +321,8 @@ public sealed class RepositoryIntegrationTests
     [Fact]
     public async Task ExistsAsync_WithExistingEntity_ReturnsTrue()
     {
-        _contextMock.Setup(c => c.ExecuteScalarAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
-            .ReturnsAsync(1L);
+        _contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+            .ReturnsAsync([new Dictionary<string, object> { { "Id", 1 }, { "Sku", "SKU001" }, { "Name", "Widget A" }, { "Price", 10.00m } }]);
 
         var result = await _repository.ExistsAsync(p => p.Sku == "SKU001");
 
@@ -335,8 +335,8 @@ public sealed class RepositoryIntegrationTests
     [Fact]
     public async Task ExistsAsync_WithNonExistentEntity_ReturnsFalse()
     {
-        _contextMock.Setup(c => c.ExecuteScalarAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
-            .ReturnsAsync(0L);
+        _contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+            .ReturnsAsync([new Dictionary<string, object> { { "Id", 1 }, { "Sku", "SKU001" }, { "Name", "Widget A" }, { "Price", 10.00m } }]);
 
         var result = await _repository.ExistsAsync(p => p.Sku == "NONEXISTENT");
 

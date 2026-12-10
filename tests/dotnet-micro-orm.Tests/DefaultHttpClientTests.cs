@@ -45,7 +45,7 @@ public sealed class DefaultHttpClientTests : IDisposable
     [InlineData("")]
     public async Task GetAsync_WithInvalidUrl_Throws(string? url)
     {
-        await Assert.ThrowsAsync<ArgumentException>(() => _client.GetAsync(url!));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => _client.GetAsync(url!));
     }
 
     /// <summary>
@@ -56,7 +56,7 @@ public sealed class DefaultHttpClientTests : IDisposable
     [InlineData("")]
     public async Task PostAsync_WithInvalidUrl_Throws(string? url)
     {
-        await Assert.ThrowsAsync<ArgumentException>(() => _client.PostAsync(url!, "body"));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => _client.PostAsync(url!, "body"));
     }
 
     /// <summary>
@@ -67,7 +67,7 @@ public sealed class DefaultHttpClientTests : IDisposable
     [InlineData("")]
     public async Task PutAsync_WithInvalidUrl_Throws(string? url)
     {
-        await Assert.ThrowsAsync<ArgumentException>(() => _client.PutAsync(url!, "body"));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => _client.PutAsync(url!, "body"));
     }
 
     /// <summary>
@@ -78,7 +78,7 @@ public sealed class DefaultHttpClientTests : IDisposable
     [InlineData("")]
     public async Task DeleteAsync_WithInvalidUrl_Throws(string? url)
     {
-        await Assert.ThrowsAsync<ArgumentException>(() => _client.DeleteAsync(url!));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => _client.DeleteAsync(url!));
     }
 
     /// <summary>

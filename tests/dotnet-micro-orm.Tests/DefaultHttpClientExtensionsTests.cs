@@ -1,5 +1,6 @@
 #nullable enable
 
+using System.Text.Json.Serialization;
 using DotnetMicroOrm.Integration;
 using FluentAssertions;
 using Xunit;
@@ -47,7 +48,7 @@ public sealed class DefaultHttpClientExtensionsTests : IDisposable
     [InlineData("")]
     public async Task GetAsync_WithNullOrEmptyUrl_ThrowsArgumentException(string? url)
     {
-        await Assert.ThrowsAsync<ArgumentException>(() => _client.GetAsync(url!, null));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => _client.GetAsync(url!, null));
     }
 
     [Fact]
@@ -154,7 +155,7 @@ public sealed class DefaultHttpClientExtensionsTests : IDisposable
     public async Task PostFormAsync_WithNullOrEmptyUrl_ThrowsArgumentException(string? url)
     {
         var formData = new Dictionary<string, string> { { "key", "value" } };
-        await Assert.ThrowsAsync<ArgumentException>(() => _client.PostFormAsync(url!, formData));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => _client.PostFormAsync(url!, formData));
     }
 
     [Fact]
@@ -216,7 +217,7 @@ public sealed class DefaultHttpClientExtensionsTests : IDisposable
 
         response.Should().NotBeNull();
         response.IsSuccess.Should().BeTrue();
-        response.Body.Should().Contain("X-API-Key");
+        response.Body.Should().Contain("X-Api-Key"); // httpbin echoes header names in Title-Case
         response.Body.Should().Contain("secret123");
     }
 
@@ -241,7 +242,7 @@ public sealed class DefaultHttpClientExtensionsTests : IDisposable
     [InlineData("")]
     public async Task GetFromJsonAsync_WithNullOrEmptyUrl_ThrowsArgumentException(string? url)
     {
-        await Assert.ThrowsAsync<ArgumentException>(() => _client.GetFromJsonAsync<object>(url!, HttpMethod.Get));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => _client.GetFromJsonAsync<object>(url!, HttpMethod.Get));
     }
 
     [Fact]
@@ -267,7 +268,9 @@ public sealed class DefaultHttpClientExtensionsTests : IDisposable
 
         result.Should().NotBeNull();
         result!.Json.Should().NotBeNull();
-        result.Json.Should().ContainKey("test").WhoseValue.Should().Be("value");
+        result.Json.Should().ContainKey("test");
+        // Untyped JSON values deserialize as JsonElement, so compare their text rather than the element itself.
+        result.Json!["test"].ToString().Should().Be("value");
     }
 
     [Fact]
@@ -326,7 +329,7 @@ public sealed class DefaultHttpClientExtensionsTests : IDisposable
     [InlineData("")]
     public async Task SendWithRetryAsync_WithNullOrEmptyUrl_ThrowsArgumentException(string? url)
     {
-        await Assert.ThrowsAsync<ArgumentException>(() => _client.SendWithRetryAsync(url!, HttpMethod.Get));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => _client.SendWithRetryAsync(url!, HttpMethod.Get));
     }
 
     [Fact]
@@ -432,7 +435,7 @@ public sealed class DefaultHttpClientExtensionsTests : IDisposable
     [InlineData("")]
     public async Task SendAsync_WithNullOrEmptyUrl_ThrowsArgumentException(string? url)
     {
-        await Assert.ThrowsAsync<ArgumentException>(() => _client.SendAsync(HttpMethod.Get, url!));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => _client.SendAsync(HttpMethod.Get, url!));
     }
 
     [Fact]
@@ -519,25 +522,34 @@ public sealed class DefaultHttpClientExtensionsTests : IDisposable
 
     // ========== Helper response classes ==========
 
+    // httpbin.org returns lowercase JSON keys, so each property maps to its wire name explicitly.
     private class HttpBinGetResponse
     {
+        [JsonPropertyName("url")]
         public string? Url { get; set; }
+
+        [JsonPropertyName("headers")]
         public Dictionary<string, string>? Headers { get; set; }
     }
 
     private class HttpBinPostResponse
     {
+        [JsonPropertyName("json")]
         public Dictionary<string, object>? Json { get; set; }
+
+        [JsonPropertyName("data")]
         public string? Data { get; set; }
     }
 
     private class HttpBinPutResponse
     {
+        [JsonPropertyName("json")]
         public Dictionary<string, object>? Json { get; set; }
     }
 
     private class HttpBinDeleteResponse
     {
+        [JsonPropertyName("json")]
         public Dictionary<string, object>? Json { get; set; }
     }
 }

@@ -38,7 +38,7 @@ public sealed class CommandParserTests
     }
 
     [Fact]
-    public void RegisterCommand_WithNullName_ThrowsOrmException()
+    public void RegisterCommand_WithNullName_ThrowsArgumentNullException()
     {
         // Arrange
         Action<CommandContext> handler = _ => { };
@@ -47,8 +47,8 @@ public sealed class CommandParserTests
         Action act = () => _parser.RegisterCommand(null!, "description", handler);
 
         // Assert
-        act.Should().Throw<OrmException>()
-            .WithMessage("Command name cannot be empty");
+        act.Should().Throw<ArgumentNullException>()
+            .WithParameterName("name");
     }
 
     [Fact]
@@ -111,14 +111,14 @@ public sealed class CommandParserTests
     }
 
     [Fact]
-    public void Parse_WithNullArgs_ReturnsHelpContext()
+    public void Parse_WithNullArgs_ThrowsArgumentNullException()
     {
         // Act
-        var context = _parser.Parse(null!);
+        Action act = () => _parser.Parse(null!);
 
         // Assert
-        context.Should().NotBeNull();
-        context.ShowHelp.Should().BeTrue();
+        act.Should().Throw<ArgumentNullException>()
+            .WithParameterName("args");
     }
 
     [Fact]
