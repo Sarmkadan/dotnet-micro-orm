@@ -515,4 +515,110 @@ public sealed class MigrationRunnerTests
         // Should be sorted by string comparison: 2.0.0 < 2024-01-02_002 < 20240101_001
         applied.Should().Equal("2.0.0", "2024-01-02_002", "20240101_001");
     }
+
+    /// <summary>
+    /// Backs the mock with an in-memory <c>_MigrationHistory</c> table that enforces the
+    /// unique <c>[Version]</c> constraint created by the runner's DDL.
+    /// </summary>
+    /// <param name="contextMock">Context mock to configure.</param>
+    /// <returns>The live list of history rows, updated by the mock's DELETE and INSERT calls.</returns>
+    private static List<Dictionary<string, object>> SetupHistoryTable(Mock<IDatabaseContext> contextMock)
+    {
+        var rows = new List<Dictionary<string, object>>();
+
+        contextMock.Setup(c => c.ExecuteQueryAsync(
+                It.Is<string>(s => s.Contains("SELECT [Version]") && s.Contains("[Success] = 1")),
+                It.IsAny<Dictionary<string, object>>()))
+            .Returns(() => Task.FromResult(rows
+                .Where(r => (bool)r["Success"])
+                .Select(r => new Dictionary<string, object> { ["Version"] = r["Version"] })
+                .ToList()));
+
+        contextMock.Setup(c => c.ExecuteNonQueryAsync(
+                It.Is<string>(s => s.Contains("DELETE FROM") && s.Contains("_MigrationHistory")),
+                It.IsAny<Dictionary<string, object>>()))
+            .Returns<string, Dictionary<string, object>>((_, p) =>
+            {
+                rows.RemoveAll(r => (string)r["Version"] == (string)p["Version"]);
+                return Task.FromResult(1);
+            });
+
+        contextMock.Setup(c => c.ExecuteNonQueryAsync(
+                It.Is<string>(s => s.Contains("INSERT INTO") && s.Contains("_MigrationHistory")),
+                It.IsAny<Dictionary<string, object>>()))
+            .Returns<string, Dictionary<string, object>>((_, p) =>
+            {
+                if (rows.Any(r => (string)r["Version"] == (string)p["Version"]))
+                {
+                    return Task.FromException<int>(
+                        new InvalidOperationException("UNIQUE constraint failed: _MigrationHistory.Version"));
+                }
+
+                rows.Add(new Dictionary<string, object>(p));
+                return Task.FromResult(1);
+            });
+
+        return rows;
+    }
+
+    /// <summary>
+    /// Tests that a migration which failed once and succeeds on retry leaves exactly one Success = 1 history row.
+    /// </summary>
+    [Fact]
+    public async Task MigrateAsync_RetryAfterFailure_ReplacesFailedRowWithSuccessfulOne()
+    {
+        var attempts = 0;
+
+        var m1 = new Mock<IMigration>();
+        m1.SetupGet(m => m.Version).Returns("20240101_001");
+        m1.SetupGet(m => m.Description).Returns("Flaky");
+        m1.Setup(m => m.UpAsync(It.IsAny<IDatabaseContext>()))
+            .Returns(() => ++attempts == 1
+                ? Task.FromException(new InvalidOperationException("Transient failure"))
+                : Task.CompletedTask);
+
+        var contextMock = BuildContextMock();
+        var rows = SetupHistoryTable(contextMock);
+        var runner = new MigrationRunner(contextMock.Object, [m1.Object]);
+
+        var firstRun = async () => await runner.MigrateAsync();
+        await firstRun.Should().ThrowAsync<OrmException>();
+
+        await runner.MigrateAsync();
+
+        attempts.Should().Be(2);
+        rows.Should().ContainSingle();
+        rows[0]["Version"].Should().Be("20240101_001");
+        rows[0]["Success"].Should().Be(true);
+    }
+
+    /// <summary>
+    /// Tests that a failure to write the failed-migration history row does not replace the original
+    /// MIGRATION_FAILED error, which keeps the original migration exception as its inner exception.
+    /// </summary>
+    [Fact]
+    public async Task MigrateAsync_HistoryWriteFailsDuringFailedMigration_SurfacesOriginalInnerException()
+    {
+        var originalError = new InvalidOperationException("Migration boom");
+
+        var m1 = new Mock<IMigration>();
+        m1.SetupGet(m => m.Version).Returns("20240101_001");
+        m1.SetupGet(m => m.Description).Returns("Broken");
+        m1.Setup(m => m.UpAsync(It.IsAny<IDatabaseContext>()))
+            .ThrowsAsync(originalError);
+
+        var contextMock = BuildContextMock();
+        contextMock.Setup(c => c.ExecuteNonQueryAsync(
+                It.Is<string>(s => s.Contains("INSERT INTO") && s.Contains("_MigrationHistory")),
+                It.IsAny<Dictionary<string, object>>()))
+            .ThrowsAsync(new InvalidOperationException("History table unavailable"));
+
+        var runner = new MigrationRunner(contextMock.Object, [m1.Object]);
+
+        var act = async () => await runner.MigrateAsync();
+
+        var assertion = await act.Should().ThrowAsync<OrmException>();
+        assertion.Which.ErrorCode.Should().Be("MIGRATION_FAILED");
+        assertion.Which.InnerException.Should().BeSameAs(originalError);
+    }
 }

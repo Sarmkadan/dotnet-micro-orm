@@ -279,25 +279,28 @@ public sealed class MigrationRunner : IMigrationRunner
     // Runs a migration's Up script and records the result in the history table.
     private async Task ApplyMigrationAsync(IMigration migration)
     {
-        string? errorMessage = null;
-        bool success = true;
-
         try
         {
             await migration.UpAsync(_context);
         }
         catch (Exception ex)
         {
-            success = false;
-            errorMessage = ex.Message;
+            try
+            {
+                await RecordMigrationAsync(migration, success: false, ex.Message);
+            }
+            catch (Exception)
+            {
+                // A history-write failure must not replace the original migration error,
+                // which is the one the caller needs to act on.
+            }
+
             throw new OrmException(
                 $"Migration '{migration.Version}' ({migration.Description}) failed: {ex.Message}",
                 "MIGRATION_FAILED", ex);
         }
-        finally
-        {
-            await RecordMigrationAsync(migration, success, errorMessage);
-        }
+
+        await RecordMigrationAsync(migration, success: true, errorMessage: null);
     }
 
     // Runs a migration's Down script and removes the record from the history table.
@@ -342,8 +345,13 @@ public sealed class MigrationRunner : IMigrationRunner
         await _context.ExecuteNonQueryAsync(ddl);
     }
 
+    // Writes the outcome for a version, replacing any row left by an earlier attempt
+    // (for example a failed run) so the UNIQUE([Version]) constraint is not violated.
     private async Task RecordMigrationAsync(IMigration migration, bool success, string? errorMessage)
     {
+        var deleteQuery = $"DELETE FROM [{Schema}].[{HistoryTable}] WHERE [Version] = @Version";
+        await _context.ExecuteNonQueryAsync(deleteQuery, new Dictionary<string, object> { ["Version"] = migration.Version });
+
         var insertQuery = $"""
             INSERT INTO [{Schema}].[{HistoryTable}]
                 ([Version], [Description], [AppliedAt], [Success], [ErrorMessage])
