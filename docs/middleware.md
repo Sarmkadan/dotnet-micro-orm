@@ -78,7 +78,7 @@ Logs the operation start, request data (debug level), completion with elapsed mi
 
 ### AuthenticationMiddleware (Order 20)
 
-Authenticates via an API key or bearer token. It reads the `Authorization` metadata entry and accepts both `Bearer <key>` and `ApiKey <key>` prefixes. On success it populates `context.User` with `AuthenticationInfo`. On an invalid key it sets an `INVALID_API_KEY` error and short-circuits. Keys are registered in the constructor (e.g. `demo-key-12345` → admin, `demo-key-67890` → user) and can be managed at runtime via `RegisterApiKey` / `RevokeApiKey`. Static helpers `HasRole` and `HasAnyRole` check a user's role.
+Authenticates via an API key or bearer token. It reads the `Authorization` metadata entry and accepts both `Bearer <key>` and `ApiKey <key>` prefixes. On success it populates `context.User` with `AuthenticationInfo`. On an invalid key it sets an `INVALID_API_KEY` error and short-circuits. The parameterless constructor registers no keys; pass `(ApiKey, UserId, Role)` tuples to the constructor overload to seed keys up front. Keys can also be managed at runtime via `RegisterApiKey` / `RevokeApiKey` (thread-safe). Static helpers `HasRole` and `HasAnyRole` check a user's role.
 
 ### AuthorizationMiddleware (Order 25)
 

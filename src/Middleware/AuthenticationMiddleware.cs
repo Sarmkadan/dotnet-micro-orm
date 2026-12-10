@@ -4,6 +4,7 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Collections.Concurrent;
 using System.Text;
 
 namespace DotnetMicroOrm.Middleware;
@@ -15,7 +16,7 @@ namespace DotnetMicroOrm.Middleware;
 /// </summary>
 public sealed class AuthenticationMiddleware : IMiddleware
 {
-    private readonly Dictionary<string, (int userId, string role)> _apiKeys = [];
+    private readonly ConcurrentDictionary<string, (int userId, string role)> _apiKeys = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Gets the execution order of this middleware.
@@ -25,13 +26,29 @@ public sealed class AuthenticationMiddleware : IMiddleware
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AuthenticationMiddleware"/> class
-    /// with a set of example API keys.
+    /// with no API keys registered. Every request that carries a key is rejected until
+    /// keys are added via <see cref="RegisterApiKey"/>.
     /// </summary>
     public AuthenticationMiddleware()
+        : this([])
     {
-        // Initialize with example API keys (in production, load from secure storage)
-        _apiKeys["demo-key-12345"] = (1, "admin");
-        _apiKeys["demo-key-67890"] = (2, "user");
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="AuthenticationMiddleware"/> class
+    /// with the given API keys registered up front.
+    /// </summary>
+    /// <param name="initialKeys">Keys to register, as (ApiKey, UserId, Role) tuples.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="initialKeys"/> is null.</exception>
+    /// <exception cref="ArgumentException">A key is null, empty or whitespace.</exception>
+    public AuthenticationMiddleware(IEnumerable<(string ApiKey, int UserId, string Role)> initialKeys)
+    {
+        ArgumentNullException.ThrowIfNull(initialKeys);
+
+        foreach (var (apiKey, userId, role) in initialKeys)
+        {
+            RegisterApiKey(apiKey, userId, role);
+        }
     }
 
     /// <summary>
@@ -79,7 +96,9 @@ public sealed class AuthenticationMiddleware : IMiddleware
 
     /// <summary>
     /// Extracts API key from context metadata
-    /// In a real API scenario, would extract from request headers
+    /// In a real API scenario, would extract from request headers.
+    /// Accepts both <c>ApiKey &lt;key&gt;</c> and <c>Bearer &lt;token&gt;</c>; the token after
+    /// either prefix is looked up in the same key registry, so a bearer token must be a registered key.
     /// </summary>
     private string? ExtractApiKey(MiddlewareContext context)
     {
@@ -102,8 +121,10 @@ public sealed class AuthenticationMiddleware : IMiddleware
     }
 
     /// <summary>
-    /// Registers a new API key for a user
+    /// Registers a new API key for a user. Replaces any existing registration for the same key.
+    /// Safe to call concurrently with request processing and <see cref="RevokeApiKey"/>.
     /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="apiKey"/> is null, empty or whitespace.</exception>
     public void RegisterApiKey(string apiKey, int userId, string role)
     {
         if (string.IsNullOrWhiteSpace(apiKey))
@@ -113,13 +134,14 @@ public sealed class AuthenticationMiddleware : IMiddleware
     }
 
     /// <summary>
-    /// Revokes an API key
+    /// Revokes an API key. Requests using it are rejected from the next lookup onward.
+    /// Null, empty or unknown keys are ignored.
     /// </summary>
     public void RevokeApiKey(string apiKey)
     {
         if (!string.IsNullOrEmpty(apiKey))
         {
-            _apiKeys.Remove(apiKey);
+            _apiKeys.TryRemove(apiKey, out _);
         }
     }
 
