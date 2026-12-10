@@ -63,10 +63,13 @@ public sealed class MemoryCacheProvider : ICacheProvider
 
     private readonly ConcurrentDictionary<string, LinkedListNode<CacheEntry>> _cache = [];
     private readonly ConcurrentDictionary<string, Timer> _timers = [];
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _singleFlightLocks = [];
+    private readonly Dictionary<string, SingleFlightLock> _singleFlightLocks = [];
     private readonly SemaphoreSlim _cleanupSemaphore = new(1);
     private readonly LinkedList<CacheEntry> _lruList = new();
+    // Guards _lruList and the add-or-update/eviction sequences on _cache. Lock order:
+    // _cleanupSemaphore -> _evictionLock; _singleFlightSync is never held while taking another lock.
     private readonly object _evictionLock = new();
+    private readonly object _singleFlightSync = new();
 
     // Configuration
     private readonly int _maxEntries;
@@ -160,34 +163,39 @@ public sealed class MemoryCacheProvider : ICacheProvider
         // Create new entry
         var entry = new CacheEntry
         {
+            Key = key,
             Value = value,
             ExpiresAt = expiresAt,
             CreatedAt = DateTime.UtcNow,
             Size = CalculateSize(value)
         };
 
-        // Check if key already exists
-        if (_cache.TryGetValue(key, out var existingNode))
+        // Check-then-act must be atomic: two callers adding the same new key must not both insert a node
+        lock (_evictionLock)
         {
-            // Update existing entry
-            var oldEntry = existingNode.Value;
-            oldEntry.Value = value;
-            oldEntry.ExpiresAt = expiresAt;
-            oldEntry.CreatedAt = DateTime.UtcNow;
-            oldEntry.Size = CalculateSize(value);
+            // Check if key already exists
+            if (_cache.TryGetValue(key, out var existingNode))
+            {
+                // Update existing entry
+                var oldEntry = existingNode.Value;
+                oldEntry.Value = value;
+                oldEntry.ExpiresAt = expiresAt;
+                oldEntry.CreatedAt = DateTime.UtcNow;
+                oldEntry.Size = CalculateSize(value);
 
-            // Update LRU position
-            UpdateLruPosition(existingNode);
-        }
-        else
-        {
-            // Add new entry to cache and LRU list
-            var node = new LinkedListNode<CacheEntry>(entry);
-            _cache[key] = node;
-            _lruList.AddLast(node);
+                // Update LRU position
+                UpdateLruPositionLocked(existingNode);
+            }
+            else
+            {
+                // Add new entry to cache and LRU list
+                var node = new LinkedListNode<CacheEntry>(entry);
+                _cache[key] = node;
+                _lruList.AddLast(node);
 
-            // Evict if we exceed limits
-            await EvictIfNeededAsync(cancellationToken).ConfigureAwait(false);
+                // Evict if we exceed limits
+                EvictIfNeeded();
+            }
         }
 
         // Set up expiration timer if needed
@@ -229,43 +237,77 @@ public sealed class MemoryCacheProvider : ICacheProvider
 
         // Use single-flight pattern to prevent cache stampede
         // Only one thread will execute the factory for a given key at a time
-        var singleFlightLock = GetSingleFlightLock(key);
-        await singleFlightLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-
+        var singleFlight = AcquireSingleFlightLock(key);
         try
         {
-            // Double-check cache after acquiring lock (another thread may have set it)
-            var cachedAfterLock = await GetAsync<T>(key, cancellationToken).ConfigureAwait(false);
-            if (cachedAfterLock is not null)
-            {
-                return cachedAfterLock;
-            }
+            await singleFlight.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-            var value = await factory().ConfigureAwait(false);
-            if (value is not null)
+            try
             {
-                await SetAsync(key, value, expiration, cancellationToken).ConfigureAwait(false);
-            }
+                // Double-check cache after acquiring lock (another thread may have set it)
+                var cachedAfterLock = await GetAsync<T>(key, cancellationToken).ConfigureAwait(false);
+                if (cachedAfterLock is not null)
+                {
+                    return cachedAfterLock;
+                }
 
-            return value!;
+                var value = await factory().ConfigureAwait(false);
+                if (value is not null)
+                {
+                    await SetAsync(key, value, expiration, cancellationToken).ConfigureAwait(false);
+                }
+
+                return value!;
+            }
+            finally
+            {
+                singleFlight.Semaphore.Release();
+            }
         }
         finally
         {
-            singleFlightLock.Release();
+            ReleaseSingleFlightLock(key, singleFlight);
         }
     }
 
     /// <summary>
-    /// Gets or creates a single-flight lock for the given key.
-    /// The lock is automatically cleaned up when released.
+    /// Gets or creates the single-flight lock for the given key and registers the caller as a user of it.
+    /// Every call must be paired with <see cref="ReleaseSingleFlightLock"/>.
     /// </summary>
-    private SemaphoreSlim GetSingleFlightLock(string key)
+    private SingleFlightLock AcquireSingleFlightLock(string key)
     {
-        // Use GetOrAdd to atomically create the lock if it doesn't exist
-        return _singleFlightLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+        lock (_singleFlightSync)
+        {
+            if (!_singleFlightLocks.TryGetValue(key, out var singleFlight))
+            {
+                singleFlight = new SingleFlightLock();
+                _singleFlightLocks[key] = singleFlight;
+            }
+
+            singleFlight.ReferenceCount++;
+            return singleFlight;
+        }
     }
 
-    private void UpdateLruPosition(LinkedListNode<CacheEntry> node)
+    /// <summary>
+    /// Unregisters the caller from the single-flight lock and removes the lock for the key once no callers remain.
+    /// </summary>
+    private void ReleaseSingleFlightLock(string key, SingleFlightLock singleFlight)
+    {
+        lock (_singleFlightSync)
+        {
+            singleFlight.ReferenceCount--;
+
+            if (singleFlight.ReferenceCount == 0)
+            {
+                _singleFlightLocks.Remove(key);
+                singleFlight.Semaphore.Dispose();
+            }
+        }
+    }
+
+    // Requires _evictionLock to be held.
+    private void UpdateLruPositionLocked(LinkedListNode<CacheEntry> node)
     {
         if (node.List == _lruList)
         {
@@ -274,47 +316,58 @@ public sealed class MemoryCacheProvider : ICacheProvider
         }
     }
 
-    private async Task EvictIfNeededAsync(CancellationToken cancellationToken)
+    private void UpdateLruPosition(LinkedListNode<CacheEntry> node)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        // Check entry count limit
-        if (_cache.Count > _maxEntries)
+        lock (_evictionLock)
         {
-            await EvictLruEntriesAsync().ConfigureAwait(false);
-        }
-
-        // Check memory pressure if enabled
-        if (_enableMemoryPressureEviction && IsHighMemoryPressure())
-        {
-            await EvictLruEntriesAsync().ConfigureAwait(false);
+            UpdateLruPositionLocked(node);
         }
     }
 
-    private async Task EvictLruEntriesAsync(int count = 1)
+    // Requires _evictionLock to be held.
+    private void EvictIfNeeded()
     {
-        var evicted = 0;
-        var node = _lruList.First;
-
-        while (node != null && evicted < count)
+        // Check entry count limit
+        if (_cache.Count > _maxEntries)
         {
-            var next = node.Next; // Save next before potential removal
+            EvictLruEntries();
+        }
 
-            if (_cache.TryGetValue(node.Value.Key, out var existingNode) && existingNode == node)
+        // Check memory pressure if enabled. The entry just inserted sits at the tail of the LRU list, so it is
+        // only at risk when it is the sole node; never evict it in the same call that stored it.
+        if (_enableMemoryPressureEviction && _lruList.Count > 1 && IsHighMemoryPressure())
+        {
+            EvictLruEntries();
+        }
+    }
+
+    private void EvictLruEntries(int count = 1)
+    {
+        lock (_evictionLock)
+        {
+            var evicted = 0;
+            var node = _lruList.First;
+
+            while (node != null && evicted < count)
             {
-                // Remove from both collections
-                _cache.TryRemove(node.Value.Key, out _);
-                _lruList.Remove(node);
-                evicted++;
+                var next = node.Next; // Save next before potential removal
 
-                // Dispose expiration timer
-                if (_timers.TryRemove(node.Value.Key, out var timer))
+                if (_cache.TryGetValue(node.Value.Key, out var existingNode) && existingNode == node)
                 {
-                    timer?.Dispose();
-                }
-            }
+                    // Remove from both collections
+                    _cache.TryRemove(node.Value.Key, out _);
+                    _lruList.Remove(node);
+                    evicted++;
 
-            node = next;
+                    // Dispose expiration timer
+                    if (_timers.TryRemove(node.Value.Key, out var timer))
+                    {
+                        timer?.Dispose();
+                    }
+                }
+
+                node = next;
+            }
         }
     }
 
@@ -367,7 +420,7 @@ public sealed class MemoryCacheProvider : ICacheProvider
                 var entriesToEvict = Math.Max(MinimumEvictionBatchSize, (int)(_cache.Count * EvictionBatchPercentage));
                 for (int i = 0; i < entriesToEvict && _cache.Count > 0; i++)
                 {
-                    await EvictLruEntriesAsync().ConfigureAwait(false);
+                    EvictLruEntries();
                 }
             }
         }
@@ -386,19 +439,23 @@ public sealed class MemoryCacheProvider : ICacheProvider
         try
         {
             var expiredKeys = new List<string>();
-            var node = _lruList.First;
 
-            // Find all expired entries
-            while (node != null)
+            lock (_evictionLock)
             {
-                var next = node.Next;
+                var node = _lruList.First;
 
-                if (node.Value.ExpiresAt.HasValue && DateTime.UtcNow >= node.Value.ExpiresAt)
+                // Find all expired entries
+                while (node != null)
                 {
-                    expiredKeys.Add(node.Value.Key);
-                }
+                    var next = node.Next;
 
-                node = next;
+                    if (node.Value.ExpiresAt.HasValue && DateTime.UtcNow >= node.Value.ExpiresAt)
+                    {
+                        expiredKeys.Add(node.Value.Key);
+                    }
+
+                    node = next;
+                }
             }
 
             // Remove expired entries
@@ -415,14 +472,17 @@ public sealed class MemoryCacheProvider : ICacheProvider
 
     private void Evict(string key)
     {
-        if (_cache.TryGetValue(key, out var node))
+        lock (_evictionLock)
         {
-            _cache.TryRemove(key, out _);
-            _lruList.Remove(node);
-
-            if (_timers.TryRemove(key, out var timer))
+            if (_cache.TryGetValue(key, out var node))
             {
-                timer?.Dispose();
+                _cache.TryRemove(key, out _);
+                _lruList.Remove(node);
+
+                if (_timers.TryRemove(key, out var timer))
+                {
+                    timer?.Dispose();
+                }
             }
         }
     }
@@ -435,11 +495,12 @@ public sealed class MemoryCacheProvider : ICacheProvider
             return;
         }
 
-        _cache.TryRemove(key, out var node);
-
-        if (node != null)
+        lock (_evictionLock)
         {
-            _lruList.Remove(node);
+            if (_cache.TryRemove(key, out var node) && node.List == _lruList)
+            {
+                _lruList.Remove(node);
+            }
         }
 
         if (_timers.TryRemove(key, out var timer))
@@ -492,8 +553,12 @@ public sealed class MemoryCacheProvider : ICacheProvider
 
         try
         {
-            _cache.Clear();
-            _lruList.Clear();
+            lock (_evictionLock)
+            {
+                _cache.Clear();
+                _lruList.Clear();
+            }
+
             _timers.Clear();
         }
         finally
@@ -537,6 +602,18 @@ public sealed class MemoryCacheProvider : ICacheProvider
         await CleanupExpiredEntriesAsync(default).ConfigureAwait(false);
 
         return _cache.Count;
+    }
+
+    // Number of nodes in the LRU list; tests compare it with the dictionary count to detect orphaned nodes.
+    internal int LruNodeCount
+    {
+        get
+        {
+            lock (_evictionLock)
+            {
+                return _lruList.Count;
+            }
+        }
     }
 
     /// <summary>
@@ -653,5 +730,13 @@ public sealed class MemoryCacheProvider : ICacheProvider
         public DateTime CreatedAt { get; set; }
         public long Size { get; set; }
         public string Key { get; set; } = string.Empty;
+    }
+
+    private sealed class SingleFlightLock
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+
+        // Callers currently waiting on or holding Semaphore; guarded by _singleFlightSync.
+        public int ReferenceCount { get; set; }
     }
 }

@@ -15,7 +15,8 @@ namespace DotnetMicroOrm.Tests;
 /// </summary>
 public sealed class MemoryCacheProviderTests
 {
-    private readonly MemoryCacheProvider _cache = new();
+    // Memory-pressure eviction depends on host GC load; disabled so entries are only removed by the test itself.
+    private readonly MemoryCacheProvider _cache = new(enableMemoryPressureEviction: false);
 
     /// <summary>
     /// Tests that GetAsync returns null when the key does not exist in the cache.
@@ -391,6 +392,48 @@ public sealed class MemoryCacheProviderTests
         var act = async () => await _cache.RemoveByPatternAsync("other:*");
 
         await act.Should().NotThrowAsync();
+    }
+
+    /// <summary>
+    /// Tests that concurrent mixed Get/Set calls neither throw nor leave the LRU list out of step with the
+    /// dictionary, and that the entry count stays within maxEntries.
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation.</returns>
+    [Fact]
+    public async Task SetAndGetAsync_WithConcurrentMixedOperations_KeepsLruListConsistent()
+    {
+        const int maxEntries = 50;
+        const int workerCount = 8;
+        const int operationsPerWorker = 10000;
+        const int keyCount = 100;
+
+        await using var cache = new MemoryCacheProvider(maxEntries, enableMemoryPressureEviction: false);
+
+        var workers = Enumerable.Range(0, workerCount).Select(workerId => Task.Run(async () =>
+        {
+            var random = new Random(workerId);
+
+            for (var i = 0; i < operationsPerWorker; i++)
+            {
+                var key = $"key:{random.Next(keyCount)}";
+
+                if (random.Next(2) == 0)
+                {
+                    await cache.SetAsync(key, $"value:{workerId}:{i}");
+                }
+                else
+                {
+                    await cache.GetAsync<string>(key);
+                }
+            }
+        })).ToArray();
+
+        await Task.WhenAll(workers);
+
+        var count = await cache.GetCountAsync();
+
+        count.Should().BeLessThanOrEqualTo(maxEntries);
+        cache.LruNodeCount.Should().Be((int)count);
     }
 
     /// <summary>

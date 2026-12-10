@@ -23,7 +23,7 @@ public sealed class EndToEndWorkflowTests
     public async Task CreateAndRetrieveProduct_FullWorkflow()
     {
         var contextMock = new Mock<IDatabaseContext>();
-        var cache = new MemoryCacheProvider();
+        var cache = new MemoryCacheProvider(enableMemoryPressureEviction: false);
         var repository = new Repository<Product>(contextMock.Object);
 
         var product = new Product("SKU-LAPTOP-001", "High-Performance Laptop", 1299.99m, 1)
@@ -104,7 +104,7 @@ public sealed class EndToEndWorkflowTests
     [Fact]
     public async Task CachingStrategy_GetOrSet()
     {
-        var cache = new MemoryCacheProvider();
+        var cache = new MemoryCacheProvider(enableMemoryPressureEviction: false);
         var callCount = 0;
 
         var product1 = await cache.GetOrSetAsync(
@@ -218,7 +218,7 @@ public sealed class EndToEndWorkflowTests
     [Fact]
     public async Task CacheInvalidation_PatternBased()
     {
-        var cache = new MemoryCacheProvider();
+        var cache = new MemoryCacheProvider(enableMemoryPressureEviction: false);
 
         await cache.SetAsync("user:1:profile", "john_profile");
         await cache.SetAsync("user:1:settings", "john_settings");
