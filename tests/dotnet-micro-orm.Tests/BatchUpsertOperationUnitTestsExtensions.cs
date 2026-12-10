@@ -30,7 +30,7 @@ public static class BatchUpsertOperationUnitTestsExtensions
                 It.IsAny<Dictionary<string, object>>()))
             .ReturnsAsync(new List<Dictionary<string, object>>
             {
-                new() { { "Id", 1 }, { "__action", "INSERT" } }
+                new() { { "Id", 1 }, { "__action", "INSERT" }, { "__row", 0 } }
             });
 
         // Apply additional setup if provided

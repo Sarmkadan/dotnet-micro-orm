@@ -155,7 +155,8 @@ public sealed class BatchOperationsUpsertTests
                 new()
                 {
                     { "Id", 1 },
-                    { "__action", "INSERT" }
+                    { "__action", "INSERT" },
+                    { "__row", 0 }
                 }
             });
 
@@ -180,7 +181,8 @@ public sealed class BatchOperationsUpsertTests
                 new()
                 {
                     { "Id", 5 },
-                    { "__action", "UPDATE" }
+                    { "__action", "UPDATE" },
+                    { "__row", 0 }
                 }
             });
 
@@ -220,9 +222,9 @@ public sealed class BatchOperationsUpsertTests
         _contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
             .ReturnsAsync(new List<Dictionary<string, object>>
             {
-                new() { { "Id", 1 }, { "__action", "INSERT" } },
-                new() { { "Id", 2 }, { "__action", "UPDATE" } },
-                new() { { "Id", 3 }, { "__action", "INSERT" } }
+                new() { { "Id", 1 }, { "__action", "INSERT" }, { "__row", 0 } },
+                new() { { "Id", 2 }, { "__action", "UPDATE" }, { "__row", 1 } },
+                new() { { "Id", 3 }, { "__action", "INSERT" }, { "__row", 2 } }
             });
 
         // Act
@@ -248,14 +250,21 @@ public sealed class BatchOperationsUpsertTests
             new Product("BATCH5", "Batch 5", 50.00m, 1)
         };
 
-        _contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+        // Batches of 2, 2, 1: each MERGE returns one OUTPUT row per source row
+        _contextMock.SetupSequence(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
             .ReturnsAsync(new List<Dictionary<string, object>>
             {
-                new() { { "Id", 1 }, { "__action", "INSERT" } },
-                new() { { "Id", 2 }, { "__action", "INSERT" } },
-                new() { { "Id", 3 }, { "__action", "INSERT" } },
-                new() { { "Id", 4 }, { "__action", "INSERT" } },
-                new() { { "Id", 5 }, { "__action", "INSERT" } }
+                new() { { "Id", 1 }, { "__action", "INSERT" }, { "__row", 0 } },
+                new() { { "Id", 2 }, { "__action", "INSERT" }, { "__row", 1 } }
+            })
+            .ReturnsAsync(new List<Dictionary<string, object>>
+            {
+                new() { { "Id", 3 }, { "__action", "INSERT" }, { "__row", 0 } },
+                new() { { "Id", 4 }, { "__action", "INSERT" }, { "__row", 1 } }
+            })
+            .ReturnsAsync(new List<Dictionary<string, object>>
+            {
+                new() { { "Id", 5 }, { "__action", "INSERT" }, { "__row", 0 } }
             });
 
         // Act
@@ -279,8 +288,8 @@ public sealed class BatchOperationsUpsertTests
         _contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
             .ReturnsAsync(new List<Dictionary<string, object>>
             {
-                new() { { "Id", 1 }, { "__action", "INSERT" } },
-                new() { { "Id", 2 }, { "__action", "INSERT" } }
+                new() { { "Id", 1 }, { "__action", "INSERT" }, { "__row", 0 } },
+                new() { { "Id", 2 }, { "__action", "INSERT" }, { "__row", 1 } }
             });
 
         // Act

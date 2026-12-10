@@ -20,6 +20,8 @@ using DotnetMicroOrm.Exceptions;
 public sealed class BatchUpsertOperation<T> : IBatchUpsertOperation<T>
     where T : BaseEntity, new()
 {
+    private const string RowIndexColumn = "__row";
+
     private readonly IDatabaseContext _context;
     private readonly string _tableName;
     private readonly string _schema;
@@ -123,7 +125,8 @@ public sealed class BatchUpsertOperation<T> : IBatchUpsertOperation<T>
         List<ColumnMapping> nonKeyColumns)
     {
         var provider = _context.GetDatabaseProvider();
-        var (sql, parameters) = provider == DatabaseProvider.SqlServer
+        var isSqlServer = provider == DatabaseProvider.SqlServer;
+        var (sql, parameters) = isSqlServer
             ? BuildSqlServerMerge(batch, keyProperties, allColumns, nonKeyColumns)
             : BuildGenericUpsert(batch, keyProperties, allColumns, nonKeyColumns);
 
@@ -132,24 +135,67 @@ public sealed class BatchUpsertOperation<T> : IBatchUpsertOperation<T>
         var pkColumn = allColumns.FirstOrDefault(c => c.IsPrimaryKey);
         var pkProperty = pkColumn is not null ? typeof(T).GetProperty(pkColumn.PropertyName) : null;
 
-        // Map the $action output column, and the generated primary key if present, back to each entity by position
+        var rowsByIndex = isSqlServer
+            ? IndexMergeOutputRows(rows, batch.Count)
+            : PositionalRows(rows, batch.Count);
+
+        // Map the $action output column, and the generated primary key if present, back to each entity by its batch index
         var results = new List<UpsertResult<T>>(batch.Count);
         for (int i = 0; i < batch.Count; i++)
         {
             bool wasInserted = true;
-            if (i < rows.Count && rows[i].TryGetValue(actionColumn, out var action))
-                wasInserted = action?.ToString()?.Equals("INSERT", StringComparison.OrdinalIgnoreCase) == true;
-
-            if (pkColumn is not null && pkProperty is not null && i < rows.Count &&
-                rows[i].TryGetValue(pkColumn.ColumnName, out var pkValue) && pkValue is not null && pkValue != DBNull.Value)
+            if (rowsByIndex.TryGetValue(i, out var row))
             {
-                pkProperty.SetValue(batch[i], Convert.ChangeType(pkValue, pkProperty.PropertyType));
+                if (row.TryGetValue(actionColumn, out var action))
+                    wasInserted = action?.ToString()?.Equals("INSERT", StringComparison.OrdinalIgnoreCase) == true;
+
+                if (pkColumn is not null && pkProperty is not null &&
+                    row.TryGetValue(pkColumn.ColumnName, out var pkValue) && pkValue is not null && pkValue != DBNull.Value)
+                {
+                    pkProperty.SetValue(batch[i], Convert.ChangeType(pkValue, pkProperty.PropertyType));
+                }
             }
 
             results.Add(new UpsertResult<T> { Entity = batch[i], WasInserted = wasInserted });
         }
 
         return results;
+    }
+
+    // Keys MERGE OUTPUT rows by the row index projected from the USING source. Throws when the
+    // row count differs from the batch, or an index is missing, out of range or repeated.
+    private static Dictionary<int, Dictionary<string, object>> IndexMergeOutputRows(
+        List<Dictionary<string, object>> rows,
+        int batchCount)
+    {
+        if (rows.Count != batchCount)
+            throw new OrmException(
+                $"MERGE returned {rows.Count} OUTPUT rows for a batch of {batchCount} entities.");
+
+        var rowsByIndex = new Dictionary<int, Dictionary<string, object>>(batchCount);
+        foreach (var row in rows)
+        {
+            if (!row.TryGetValue(RowIndexColumn, out var indexValue) || indexValue is null || indexValue == DBNull.Value)
+                throw new OrmException($"MERGE OUTPUT row is missing the '{RowIndexColumn}' column.");
+
+            var index = Convert.ToInt32(indexValue);
+            if (index < 0 || index >= batchCount || !rowsByIndex.TryAdd(index, row))
+                throw new OrmException($"MERGE OUTPUT returned an out-of-range or duplicate row index {index}.");
+        }
+
+        return rowsByIndex;
+    }
+
+    // Pairs rows with batch positions for providers whose upsert SQL carries no row index.
+    private static Dictionary<int, Dictionary<string, object>> PositionalRows(
+        List<Dictionary<string, object>> rows,
+        int batchCount)
+    {
+        var rowsByIndex = new Dictionary<int, Dictionary<string, object>>(batchCount);
+        for (int i = 0; i < Math.Min(rows.Count, batchCount); i++)
+            rowsByIndex[i] = rows[i];
+
+        return rowsByIndex;
     }
 
     // Builds a SQL Server MERGE statement with OUTPUT $action for each row in the batch.
@@ -173,6 +219,7 @@ public sealed class BatchUpsertOperation<T> : IBatchUpsertOperation<T>
                 parameters[paramName] = value ?? DBNull.Value;
                 rowValues.Add($"@{paramName} AS [{col.ColumnName}]");
             }
+            rowValues.Add($"{i} AS [{RowIndexColumn}]");
             sourceRows.Add($"SELECT {string.Join(", ", rowValues)}");
         }
 
@@ -199,9 +246,11 @@ public sealed class BatchUpsertOperation<T> : IBatchUpsertOperation<T>
         var insertValues = string.Join(", ", nonKeyColumns.Select(c => $"[{sourceAlias}].[{c.ColumnName}]"));
 
         var pkColumn = allColumns.FirstOrDefault(c => c.IsPrimaryKey);
+        // OUTPUT row order is not guaranteed to match the USING order, so each row carries its batch index back.
         var outputClause = pkColumn is not null
-            ? $"OUTPUT $action AS [__action], inserted.[{pkColumn.ColumnName}] AS [{pkColumn.ColumnName}]"
-            : "OUTPUT $action AS [__action]";
+            ? $"OUTPUT $action AS [__action], inserted.[{pkColumn.ColumnName}] AS [{pkColumn.ColumnName}], " +
+              $"{sourceAlias}.[{RowIndexColumn}] AS [{RowIndexColumn}]"
+            : $"OUTPUT $action AS [__action], {sourceAlias}.[{RowIndexColumn}] AS [{RowIndexColumn}]";
 
         var sql = $"""
             MERGE [{_schema}].[{_tableName}] AS [{targetAlias}]

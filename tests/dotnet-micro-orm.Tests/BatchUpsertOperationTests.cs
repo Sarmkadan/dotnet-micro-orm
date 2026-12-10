@@ -33,7 +33,7 @@ public sealed class BatchUpsertOperationTests
 		var mock = new Mock<IDatabaseContext>();
 		mock.Setup(c => c.GetDatabaseProvider()).Returns(Constants.DatabaseProvider.SqlServer);
 		mock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
-			.ReturnsAsync(queryResult ?? [new Dictionary<string, object> { ["__action"] = "INSERT" }]);
+			.ReturnsAsync(queryResult ?? [new Dictionary<string, object> { ["__action"] = "INSERT", ["__row"] = 0 }]);
 		return mock;
 	}
 
@@ -54,12 +54,22 @@ public sealed class BatchUpsertOperationTests
 	}
 
 	/// <summary>
+	/// Builds OUTPUT rows of INSERT actions, indexed 0..<paramref name="count"/>-1 as the MERGE would return them.
+	/// </summary>
+	/// <param name="count">Number of rows to return.</param>
+	/// <returns>The OUTPUT rows.</returns>
+	private static List<Dictionary<string, object>> InsertRows(int count) =>
+		Enumerable.Range(0, count)
+			.Select(i => new Dictionary<string, object> { ["__action"] = "INSERT", ["__row"] = i })
+			.ToList();
+
+	/// <summary>
 	/// Tests that calling UpsertAsync with a new entity returns a result indicating the entity was inserted.
 	/// </summary>
 	[Fact]
 	public async Task UpsertAsync_NewEntity_ReturnsInsertedResult()
 	{
-		var row = new Dictionary<string, object> { ["__action"] = "INSERT" };
+		var row = new Dictionary<string, object> { ["__action"] = "INSERT", ["__row"] = 0 };
 		var contextMock = BuildContextMock([row]);
 		var upsert = new BatchUpsertOperation<Product>(contextMock.Object);
 
@@ -76,7 +86,7 @@ public sealed class BatchUpsertOperationTests
 	[Fact]
 	public async Task UpsertAsync_ExistingEntity_ReturnsUpdatedResult()
 	{
-		var row = new Dictionary<string, object> { ["__action"] = "UPDATE" };
+		var row = new Dictionary<string, object> { ["__action"] = "UPDATE", ["__row"] = 0 };
 		var contextMock = BuildContextMock([row]);
 		var upsert = new BatchUpsertOperation<Product>(contextMock.Object);
 
@@ -125,8 +135,13 @@ public sealed class BatchUpsertOperationTests
 	[Fact]
 	public async Task UpsertRangeAsync_MultipleBatches_ExecutesMultipleQueries()
 	{
-		var contextMock = BuildContextMock([new Dictionary<string, object> { ["__action"] = "INSERT" }]);
+		var contextMock = new Mock<IDatabaseContext>();
 		contextMock.Setup(c => c.GetDatabaseProvider()).Returns(Constants.DatabaseProvider.SqlServer);
+		// Batches of 2, 2, 1: each MERGE returns one OUTPUT row per source row
+		contextMock.SetupSequence(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+			.ReturnsAsync(InsertRows(2))
+			.ReturnsAsync(InsertRows(2))
+			.ReturnsAsync(InsertRows(1));
 		var upsert = new BatchUpsertOperation<Product>(contextMock.Object);
 
 		var products = Enumerable.Range(1, 5)
