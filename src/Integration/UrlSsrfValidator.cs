@@ -199,6 +199,12 @@ public static class UrlSsrfValidator
 
     private static bool IsIpAddressForbidden(IPAddress ipAddress, bool allowLocalhost, bool allowPrivateNetworks)
     {
+        // Classify IPv4-mapped IPv6 (::ffff:a.b.c.d) by its embedded IPv4 address
+        if (ipAddress.IsIPv4MappedToIPv6)
+        {
+            ipAddress = ipAddress.MapToIPv4();
+        }
+
         // Check loopback
         if (IPAddress.IsLoopback(ipAddress) && !allowLocalhost)
         {
@@ -270,12 +276,30 @@ public static class UrlSsrfValidator
             {
                 return true;
             }
+
+            // 0.0.0.0/8 (this network / unspecified)
+            if (bytes[0] == 0)
+            {
+                return true;
+            }
+
+            // 100.64.0.0/10 (carrier-grade NAT)
+            if (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127)
+            {
+                return true;
+            }
         }
 
         // IPv6 unique local addresses (fc00::/7)
         if (ipAddress.AddressFamily == AddressFamily.InterNetworkV6)
         {
             if (bytes[0] == 0xfc || bytes[0] == 0xfd)
+            {
+                return true;
+            }
+
+            // :: (unspecified)
+            if (ipAddress.Equals(IPAddress.IPv6Any))
             {
                 return true;
             }
