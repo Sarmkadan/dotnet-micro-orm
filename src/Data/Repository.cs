@@ -6,6 +6,7 @@
 
 namespace DotnetMicroOrm.Data;
 
+using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
 using DotnetMicroOrm.Domain.Models;
@@ -89,7 +90,8 @@ public class Repository<T> : IRepository<T> where T : BaseEntity, new()
 
         var query = $"SELECT COUNT(*) FROM [{_schema}].[{_tableName}]";
         var count = await _context.ExecuteScalarAsync(query);
-        return count is not null ? (int)(long)count : 0;
+        // SQL Server returns COUNT(*) as int, SQLite as long; convert either, treating NULL/DBNull as zero.
+        return count is null or DBNull ? 0 : Convert.ToInt32(count, CultureInfo.InvariantCulture);
     }
 
     // Checks if entity exists

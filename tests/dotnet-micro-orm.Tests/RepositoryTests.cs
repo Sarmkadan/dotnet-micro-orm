@@ -200,6 +200,51 @@ public sealed class RepositoryTests
     }
 
     /// <summary>
+    /// Tests that <see cref="Repository{T}.CountAsync"/> converts a boxed <see cref="int"/> scalar,
+    /// as returned by SQL Server for <c>COUNT(*)</c>, without throwing an <see cref="InvalidCastException"/>.
+    /// </summary>
+    [Fact]
+    public async Task CountAsync_WhenScalarIsBoxedInt_ReturnsCount()
+    {
+        _contextMock.Setup(c => c.ExecuteScalarAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+            .ReturnsAsync(42);
+
+        var result = await _repository.CountAsync();
+
+        result.Should().Be(42);
+    }
+
+    /// <summary>
+    /// Tests that <see cref="Repository{T}.CountAsync"/> converts a boxed <see cref="long"/> scalar,
+    /// as returned by SQLite for <c>COUNT(*)</c>.
+    /// </summary>
+    [Fact]
+    public async Task CountAsync_WhenScalarIsBoxedLong_ReturnsCount()
+    {
+        _contextMock.Setup(c => c.ExecuteScalarAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+            .ReturnsAsync(42L);
+
+        var result = await _repository.CountAsync();
+
+        result.Should().Be(42);
+    }
+
+    /// <summary>
+    /// Tests that <see cref="Repository{T}.CountAsync"/> returns zero when the scalar result is <see cref="DBNull.Value"/>
+    /// instead of throwing.
+    /// </summary>
+    [Fact]
+    public async Task CountAsync_WhenScalarIsDBNull_ReturnsZero()
+    {
+        _contextMock.Setup(c => c.ExecuteScalarAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+            .ReturnsAsync(DBNull.Value);
+
+        var result = await _repository.CountAsync();
+
+        result.Should().Be(0);
+    }
+
+    /// <summary>
     /// Tests that <see cref="Repository{T}.ExistsAsync"/> returns true when an entity matching the predicate exists.
     /// Verifies that the repository correctly identifies existing entities in the database.
     /// </summary>
