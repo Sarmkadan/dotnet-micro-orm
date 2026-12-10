@@ -194,8 +194,18 @@ public sealed class JobScheduler : IAsyncDisposable
         if (!config.Interval.HasValue)
             return;
 
+        // 0 = idle, 1 = a run is in flight. Ticks that find a run in flight are skipped,
+        // so a job never overlaps itself even when a run takes longer than the interval.
+        var running = 0;
+
         var timer = new Timer(
-            _ => RunJobSafely(job, config),
+            _ =>
+            {
+                if (Interlocked.CompareExchange(ref running, 1, 0) != 0)
+                    return;
+
+                RunJobSafely(job, config, () => Volatile.Write(ref running, 0));
+            },
             null,
             config.Interval.Value,
             config.Interval.Value);
