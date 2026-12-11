@@ -386,7 +386,7 @@ public sealed class CoreRepositoryTests
 	{
 		// Arrange
 		_contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
-			.ReturnsAsync([ProductRow(1, "OTHER001", isActive: true)]);
+			.ReturnsAsync([]);
 
 		// Act
 		var result = await _repository.ExistsAsync(p => p.Sku == "NONEXIST");

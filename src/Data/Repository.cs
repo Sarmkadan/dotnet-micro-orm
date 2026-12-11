@@ -27,7 +27,6 @@ public delegate Task<T?> ConcurrencyConflictHandler<T>(T entity, ConcurrencyExce
 /// </summary>
 public class Repository<T> : IRepository<T> where T : BaseEntity, new()
 {
-    private static readonly Func<T, int> IdAccessor = CreateIdAccessor();
     private readonly IDatabaseContext _context;
     private readonly List<T> _changeTracking = [];
     private readonly string _tableName;
@@ -43,14 +42,12 @@ public class Repository<T> : IRepository<T> where T : BaseEntity, new()
     // Retrieves entity by primary key
     public async Task<T?> GetByIdAsync(int id)
     {
-        return await FirstOrDefaultAsync(e => IdAccessor(e) == id);
-    }
-
-    private static Func<T, int> CreateIdAccessor()
-    {
+        // Built as a member comparison (not a compiled delegate) so the translator can push it into SQL.
         var entity = Expression.Parameter(typeof(T), "entity");
-        var id = Expression.Property(entity, "Id");
-        return Expression.Lambda<Func<T, int>>(id, entity).Compile();
+        var predicate = Expression.Lambda<Func<T, bool>>(
+            Expression.Equal(Expression.Property(entity, "Id"), Expression.Constant(id)),
+            entity);
+        return await FirstOrDefaultAsync(predicate);
     }
 
     // Retrieves first entity matching predicate
@@ -75,6 +72,14 @@ public class Repository<T> : IRepository<T> where T : BaseEntity, new()
     {
         ArgumentNullException.ThrowIfNull(predicate);
 
+        if (SqlPredicateTranslator.TryTranslate(predicate, out var whereClause, out var parameters))
+        {
+            var query = $"SELECT * FROM [{_schema}].[{_tableName}] WHERE {whereClause}";
+            var rows = await _context.ExecuteQueryAsync(query, parameters);
+            return rows.Select(MapToEntity).ToList();
+        }
+
+        // Predicates outside the translator's subset are filtered in memory, as before.
         var all = await GetAllAsync();
         return all.AsQueryable().Where(predicate).ToList();
     }

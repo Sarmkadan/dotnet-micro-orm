@@ -265,7 +265,9 @@ public sealed class RepositoryTests
     [Fact]
     public async Task ExistsAsync_WithNonExistingEntity_ReturnsFalse()
     {
-        SetupUsersTable(3);
+        // The database applies the WHERE clause, so a non-matching query returns no rows.
+        _contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
+            .ReturnsAsync(new List<Dictionary<string, object>>());
 
         var result = await _repository.ExistsAsync(u => u.Username == "nonexistent");
 

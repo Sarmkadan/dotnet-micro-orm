@@ -335,8 +335,9 @@ public sealed class RepositoryIntegrationTests
     [Fact]
     public async Task ExistsAsync_WithNonExistentEntity_ReturnsFalse()
     {
+        // The database applies the WHERE clause, so a non-matching query returns no rows.
         _contextMock.Setup(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
-            .ReturnsAsync([new Dictionary<string, object> { { "Id", 1 }, { "Sku", "SKU001" }, { "Name", "Widget A" }, { "Price", 10.00m } }]);
+            .ReturnsAsync([]);
 
         var result = await _repository.ExistsAsync(p => p.Sku == "NONEXISTENT");
 
