@@ -153,4 +153,124 @@ public sealed class BatchUpsertOperationTests
 
 		contextMock.Verify(c => c.ExecuteQueryAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()), Times.Exactly(3));
 	}
+
+	/// <summary>
+	/// Opens an in-memory SQLite context with an empty Products table whose Sku column has a UNIQUE constraint,
+	/// as the ON CONFLICT upsert requires.
+	/// </summary>
+	/// <returns>An open <see cref="DatabaseContext"/> the caller must dispose.</returns>
+	private static async Task<DatabaseContext> CreateSqliteContextAsync()
+	{
+		var context = new DatabaseContext("Data Source=:memory:", Constants.DatabaseProvider.Sqlite);
+		await context.OpenAsync();
+		await context.ExecuteNonQueryAsync(
+			"""
+			CREATE TABLE Products (
+				Id INTEGER PRIMARY KEY AUTOINCREMENT,
+				Sku TEXT NOT NULL UNIQUE,
+				Name TEXT NOT NULL,
+				Description TEXT NULL,
+				Price NUMERIC NOT NULL,
+				CostPrice NUMERIC NULL,
+				CategoryId INTEGER NOT NULL,
+				StockQuantity INTEGER NOT NULL,
+				IsActive INTEGER NOT NULL,
+				CreatedDate TEXT NOT NULL,
+				ModifiedDate TEXT NULL
+			)
+			""");
+		return context;
+	}
+
+	/// <summary>
+	/// Inserts a product row directly, bypassing the upsert under test, to set up an existing key.
+	/// </summary>
+	/// <param name="context">Open SQLite context.</param>
+	/// <param name="sku">SKU to insert.</param>
+	/// <param name="name">Product name to insert.</param>
+	private static Task SeedProductAsync(DatabaseContext context, string sku, string name) =>
+		context.ExecuteNonQueryAsync(
+			$"INSERT INTO Products (Sku, Name, Price, CategoryId, StockQuantity, IsActive, CreatedDate) " +
+			$"VALUES ('{sku}', '{name}', 5, 1, 0, 1, '2026-01-01 00:00:00')");
+
+	/// <summary>
+	/// Builds a valid product with the given SKU and name.
+	/// </summary>
+	private static Product NewProduct(string sku, string name) => new(sku, name, 10m, 1);
+
+	/// <summary>
+	/// Tests that on SQLite a mixed batch reports WasInserted per row in input order, updates the existing
+	/// row in place, and assigns generated IDs to every entity.
+	/// </summary>
+	[Fact]
+	public async Task UpsertRangeAsync_SqliteMixedBatch_ReportsInsertOrUpdatePerRow()
+	{
+		await using var context = await CreateSqliteContextAsync();
+		await SeedProductAsync(context, "SKU-A", "Old A");
+		var existingId = Convert.ToInt32(await context.ExecuteScalarAsync("SELECT Id FROM Products WHERE Sku = 'SKU-A'"));
+		var upsert = new BatchUpsertOperation<Product>(context);
+
+		var products = new List<Product> { NewProduct("SKU-B", "New B"), NewProduct("SKU-A", "Updated A"), NewProduct("SKU-C", "New C") };
+		var results = await upsert.UpsertRangeAsync(products, p => p.Sku);
+
+		results.Select(r => r.WasInserted).Should().Equal(true, false, true);
+		results[1].Entity.Should().BeSameAs(products[1]);
+		products[1].Id.Should().Be(existingId);
+		products[0].Id.Should().BeGreaterThan(0);
+		products[2].Id.Should().BeGreaterThan(0);
+		products[0].Id.Should().NotBe(products[2].Id);
+
+		var stored = await context.ExecuteQueryAsync("SELECT Sku, Name FROM Products ORDER BY Sku");
+		stored.Should().HaveCount(3);
+		stored.Select(r => (string)r["Name"]).Should().Equal("Updated A", "New B", "New C");
+	}
+
+	/// <summary>
+	/// Tests that repeating an upsert on SQLite reports every row as updated, keeps the same IDs,
+	/// and does not create duplicate rows.
+	/// </summary>
+	[Fact]
+	public async Task UpsertRangeAsync_SqliteRepeatedBatch_UpdatesWithoutDuplicates()
+	{
+		await using var context = await CreateSqliteContextAsync();
+		var upsert = new BatchUpsertOperation<Product>(context);
+		var first = await upsert.UpsertRangeAsync([NewProduct("SKU-X", "Widget X"), NewProduct("SKU-Y", "Widget Y")], p => p.Sku);
+		var firstIds = first.Select(r => r.Entity.Id).ToList();
+
+		var second = await upsert.UpsertRangeAsync([NewProduct("SKU-X", "Widget X2"), NewProduct("SKU-Y", "Widget Y2")], p => p.Sku);
+
+		first.Select(r => r.WasInserted).Should().Equal(true, true);
+		second.Select(r => r.WasInserted).Should().Equal(false, false);
+		second.Select(r => r.Entity.Id).Should().Equal(firstIds);
+		var count = Convert.ToInt32(await context.ExecuteScalarAsync("SELECT COUNT(*) FROM Products"));
+		count.Should().Be(2);
+	}
+
+	/// <summary>
+	/// Tests that on SQLite, when a large input is split into batches, existing keys are detected per batch
+	/// and rows keep their input order.
+	/// </summary>
+	[Fact]
+	public async Task UpsertRangeAsync_SqliteChunkedMixedBatches_ReportsCorrectlyAcrossBatches()
+	{
+		await using var context = await CreateSqliteContextAsync();
+		await SeedProductAsync(context, "SKU-001", "Old 1");
+		await SeedProductAsync(context, "SKU-004", "Old 4");
+		var seededIds = (await context.ExecuteQueryAsync("SELECT Sku, Id FROM Products ORDER BY Sku"))
+			.ToDictionary(r => (string)r["Sku"], r => Convert.ToInt32(r["Id"]));
+		var upsert = new BatchUpsertOperation<Product>(context);
+
+		var products = Enumerable.Range(1, 5)
+			.Select(i => NewProduct($"SKU-{i:D3}", $"Name {i}"))
+			.ToList();
+		// Batches: [001, 002], [003, 004], [005]
+		var results = await upsert.UpsertRangeAsync(products, p => p.Sku, batchSize: 2);
+
+		results.Select(r => r.WasInserted).Should().Equal(false, true, true, false, true);
+		products[0].Id.Should().Be(seededIds["SKU-001"]);
+		products[3].Id.Should().Be(seededIds["SKU-004"]);
+		products.Select(p => p.Id).Should().OnlyHaveUniqueItems().And.OnlyContain(id => id > 0);
+		var count = Convert.ToInt32(await context.ExecuteScalarAsync("SELECT COUNT(*) FROM Products"));
+		count.Should().Be(5);
+	}
 }

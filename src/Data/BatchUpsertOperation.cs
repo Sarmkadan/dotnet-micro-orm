@@ -6,6 +6,7 @@
 
 namespace DotnetMicroOrm.Data;
 
+using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
 using DotnetMicroOrm.Constants;
@@ -125,6 +126,9 @@ public sealed class BatchUpsertOperation<T> : IBatchUpsertOperation<T>
         List<ColumnMapping> nonKeyColumns)
     {
         var provider = _context.GetDatabaseProvider();
+        if (provider == DatabaseProvider.Sqlite)
+            return await ExecuteSqliteUpsertAsync(batch, keyProperties, allColumns, nonKeyColumns);
+
         var isSqlServer = provider == DatabaseProvider.SqlServer;
         var (sql, parameters) = isSqlServer
             ? BuildSqlServerMerge(batch, keyProperties, allColumns, nonKeyColumns)
@@ -161,6 +165,136 @@ public sealed class BatchUpsertOperation<T> : IBatchUpsertOperation<T>
 
         return results;
     }
+
+    // SQLite path: looks up which keys already exist, then runs one multi-row INSERT ... ON CONFLICT ... RETURNING
+    // per batch. RETURNING does not say whether a row was inserted or updated, hence the lookup. RETURNING also has
+    // no ordering guarantee, so returned rows are matched back to entities by their key values.
+    private async Task<List<UpsertResult<T>>> ExecuteSqliteUpsertAsync(
+        List<T> batch,
+        List<string> keyProperties,
+        List<ColumnMapping> allColumns,
+        List<ColumnMapping> nonKeyColumns)
+    {
+        var keyColumns = keyProperties.Select(p => allColumns.First(c => c.PropertyName == p)).ToList();
+        var pkColumn = allColumns.FirstOrDefault(c => c.IsPrimaryKey);
+        var pkProperty = pkColumn is not null ? typeof(T).GetProperty(pkColumn.PropertyName) : null;
+
+        var existingKeys = await FindExistingSqliteKeysAsync(batch, keyColumns);
+
+        var (sql, parameters) = BuildSqliteUpsert(batch, keyColumns, pkColumn, nonKeyColumns);
+        var rows = await _context.ExecuteQueryAsync(sql, parameters);
+        if (rows.Count != batch.Count)
+            throw new OrmException($"SQLite upsert returned {rows.Count} rows for a batch of {batch.Count} entities.");
+
+        var rowsByKey = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+        foreach (var row in rows)
+            rowsByKey[KeyText(keyColumns.Select(c => row[c.ColumnName]))] = row;
+
+        var results = new List<UpsertResult<T>>(batch.Count);
+        for (int i = 0; i < batch.Count; i++)
+        {
+            var entity = batch[i];
+            var key = KeyText(keyColumns.Select(c => ReadProperty(entity, c.PropertyName)));
+            if (!rowsByKey.TryGetValue(key, out var row))
+                throw new OrmException($"SQLite upsert returned no row for the entity at batch index {i}.");
+
+            if (pkColumn is not null && pkProperty is not null &&
+                row.TryGetValue(pkColumn.ColumnName, out var pkValue) && pkValue is not null && pkValue != DBNull.Value)
+            {
+                pkProperty.SetValue(entity, Convert.ChangeType(pkValue, pkProperty.PropertyType));
+            }
+
+            results.Add(new UpsertResult<T> { Entity = entity, WasInserted = !existingKeys.Contains(key) });
+        }
+
+        return results;
+    }
+
+    // Returns the key tuples (as KeyText) of the batch entities that already exist in the table.
+    private async Task<HashSet<string>> FindExistingSqliteKeysAsync(List<T> batch, List<ColumnMapping> keyColumns)
+    {
+        var parameters = new Dictionary<string, object>();
+        var tuples = new List<string>(batch.Count);
+        for (int i = 0; i < batch.Count; i++)
+        {
+            var placeholders = keyColumns.Select(c =>
+            {
+                var paramName = $"k{i}_{c.PropertyName}";
+                parameters[paramName] = ReadProperty(batch[i], c.PropertyName) ?? DBNull.Value;
+                return $"@{paramName}";
+            });
+            tuples.Add($"({string.Join(", ", placeholders)})");
+        }
+
+        var keyColumnList = string.Join(", ", keyColumns.Select(c => $"[{c.ColumnName}]"));
+        var sql = $"SELECT {keyColumnList} FROM [{_tableName}] WHERE ({keyColumnList}) IN (VALUES {string.Join(", ", tuples)})";
+
+        var rows = await _context.ExecuteQueryAsync(sql, parameters);
+        return rows
+            .Select(row => KeyText(keyColumns.Select(c => row[c.ColumnName])))
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
+    // Builds one multi-row INSERT ... ON CONFLICT(<key columns>) DO UPDATE ... RETURNING statement for the batch.
+    // Requires a UNIQUE index (or PRIMARY KEY) on exactly the key columns; without it SQLite rejects the statement
+    // with "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint". The table name is unqualified
+    // because SQLite has no schema namespace for the main database.
+    private (string Sql, Dictionary<string, object> Parameters) BuildSqliteUpsert(
+        List<T> batch,
+        List<ColumnMapping> keyColumns,
+        ColumnMapping? pkColumn,
+        List<ColumnMapping> nonKeyColumns)
+    {
+        var parameters = new Dictionary<string, object>();
+        var valueRows = new List<string>(batch.Count);
+        for (int i = 0; i < batch.Count; i++)
+        {
+            var placeholders = nonKeyColumns.Select(c =>
+            {
+                var paramName = $"p{i}_{c.PropertyName}";
+                parameters[paramName] = ReadProperty(batch[i], c.PropertyName) ?? DBNull.Value;
+                return $"@{paramName}";
+            });
+            valueRows.Add($"({string.Join(", ", placeholders)})");
+        }
+
+        var insertColumns = string.Join(", ", nonKeyColumns.Select(c => $"[{c.ColumnName}]"));
+        var keyColumnList = string.Join(", ", keyColumns.Select(c => $"[{c.ColumnName}]"));
+
+        var updateAssignments = nonKeyColumns
+            .Where(c => !keyColumns.Any(k => k.ColumnName.Equals(c.ColumnName, StringComparison.OrdinalIgnoreCase)))
+            .Select(c => $"[{c.ColumnName}] = excluded.[{c.ColumnName}]")
+            .ToList();
+        // A key-only entity has nothing to update; a no-op assignment keeps the conflicting row in RETURNING.
+        if (updateAssignments.Count == 0)
+            updateAssignments.Add($"[{keyColumns[0].ColumnName}] = excluded.[{keyColumns[0].ColumnName}]");
+
+        var returningColumns = keyColumns.Select(c => c.ColumnName).ToList();
+        if (pkColumn is not null && !returningColumns.Contains(pkColumn.ColumnName, StringComparer.OrdinalIgnoreCase))
+            returningColumns.Add(pkColumn.ColumnName);
+        var returningList = string.Join(", ", returningColumns.Select(c => $"[{c}]"));
+
+        var sql = $"""
+            INSERT INTO [{_tableName}] ({insertColumns})
+            VALUES {string.Join(", ", valueRows)}
+            ON CONFLICT ({keyColumnList}) DO UPDATE SET {string.Join(", ", updateAssignments)}
+            RETURNING {returningList};
+            """;
+
+        return (sql, parameters);
+    }
+
+    // Normalizes key values to text so that parameter values and values read back from SQLite compare equal.
+    private static string KeyText(IEnumerable<object?> values) =>
+        string.Join('\u001F', values.Select(v => v switch
+        {
+            null or DBNull => string.Empty,
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            _ => v.ToString() ?? string.Empty
+        }));
+
+    private object? ReadProperty(T entity, string propertyName) =>
+        typeof(T).GetProperty(propertyName)?.GetValue(entity);
 
     // Keys MERGE OUTPUT rows by the row index projected from the USING source. Throws when the
     // row count differs from the batch, or an index is missing, out of range or repeated.
