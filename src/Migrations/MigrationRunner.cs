@@ -97,7 +97,7 @@ public sealed class MigrationRunner : IMigrationRunner
         await EnsureHistoryTableAsync();
 
         var query = $"SELECT [Id], [Version], [Description], [AppliedAt], [Success], [ErrorMessage] " +
-                    $"FROM [{Schema}].[{HistoryTable}] ORDER BY [Version]";
+                    $"FROM {HistoryTableName()} ORDER BY [Version]";
 
         var rows = await _context.ExecuteQueryAsync(query);
         return rows.Select(MapRow).ToList();
@@ -317,13 +317,36 @@ public sealed class MigrationRunner : IMigrationRunner
                 "MIGRATION_ROLLBACK_FAILED", ex);
         }
 
-        var deleteQuery = $"DELETE FROM [{Schema}].[{HistoryTable}] WHERE [Version] = @Version";
+        var deleteQuery = $"DELETE FROM {HistoryTableName()} WHERE [Version] = @Version";
         await _context.ExecuteNonQueryAsync(deleteQuery, new Dictionary<string, object> { ["Version"] = migration.Version });
     }
+
+    // Returns the history table reference for the active provider: schema-qualified on SQL Server,
+    // unqualified on SQLite (which has no schemas).
+    private string HistoryTableName() =>
+        _context.GetDatabaseProvider() == DatabaseProvider.Sqlite
+            ? HistoryTable
+            : $"[{Schema}].[{HistoryTable}]";
 
     // Creates the _MigrationHistory table if it does not already exist.
     private async Task EnsureHistoryTableAsync()
     {
+        if (_context.GetDatabaseProvider() == DatabaseProvider.Sqlite)
+        {
+            await _context.ExecuteNonQueryAsync(
+                $"""
+                CREATE TABLE IF NOT EXISTS {HistoryTable} (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    Version TEXT NOT NULL UNIQUE,
+                    Description TEXT NOT NULL,
+                    AppliedAt TEXT NOT NULL,
+                    Success INTEGER NOT NULL,
+                    ErrorMessage TEXT NULL
+                )
+                """);
+            return;
+        }
+
         var ddl = $"""
             IF NOT EXISTS (
                 SELECT 1 FROM INFORMATION_SCHEMA.TABLES
@@ -349,11 +372,11 @@ public sealed class MigrationRunner : IMigrationRunner
     // (for example a failed run) so the UNIQUE([Version]) constraint is not violated.
     private async Task RecordMigrationAsync(IMigration migration, bool success, string? errorMessage)
     {
-        var deleteQuery = $"DELETE FROM [{Schema}].[{HistoryTable}] WHERE [Version] = @Version";
+        var deleteQuery = $"DELETE FROM {HistoryTableName()} WHERE [Version] = @Version";
         await _context.ExecuteNonQueryAsync(deleteQuery, new Dictionary<string, object> { ["Version"] = migration.Version });
 
         var insertQuery = $"""
-            INSERT INTO [{Schema}].[{HistoryTable}]
+            INSERT INTO {HistoryTableName()}
                 ([Version], [Description], [AppliedAt], [Success], [ErrorMessage])
             VALUES
                 (@Version, @Description, @AppliedAt, @Success, @ErrorMessage)
@@ -371,7 +394,7 @@ public sealed class MigrationRunner : IMigrationRunner
 
     private async Task<IEnumerable<string>> GetAppliedVersionsAsync()
     {
-        var query = $"SELECT [Version] FROM [{Schema}].[{HistoryTable}] WHERE [Success] = 1";
+        var query = $"SELECT [Version] FROM {HistoryTableName()} WHERE [Success] = 1";
         var rows = await _context.ExecuteQueryAsync(query);
         return rows.Select(r => r["Version"]?.ToString() ?? string.Empty);
     }

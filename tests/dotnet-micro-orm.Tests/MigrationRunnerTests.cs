@@ -4,6 +4,7 @@
 // CTO & Software Architect
 // =============================================================================
 
+using DotnetMicroOrm.Constants;
 using DotnetMicroOrm.Data;
 using DotnetMicroOrm.Exceptions;
 using DotnetMicroOrm.Migrations;
@@ -620,5 +621,61 @@ public sealed class MigrationRunnerTests
         var assertion = await act.Should().ThrowAsync<OrmException>();
         assertion.Which.ErrorCode.Should().Be("MIGRATION_FAILED");
         assertion.Which.InnerException.Should().BeSameAs(originalError);
+    }
+
+    /// <summary>
+    /// Integration test: runs migrations against a real SQLite in-memory database, checks that the
+    /// history records are read back, and that rollback reverts the newer migration only.
+    /// </summary>
+    [Fact]
+    public async Task Sqlite_MigrateGetAppliedAndRollbackTo_RoundTripsHistoryAndSchema()
+    {
+        await using var context = new DatabaseContext("Data Source=:memory:", DatabaseProvider.Sqlite);
+        var runner = new MigrationRunner(context,
+        [
+            new SqliteTableMigration("20240101_001", "Create widgets", "Widgets"),
+            new SqliteTableMigration("20240102_001", "Create gadgets", "Gadgets")
+        ]);
+
+        var before = DateTime.UtcNow;
+        await runner.MigrateAsync();
+
+        var applied = await runner.GetAppliedMigrationsAsync();
+        applied.Select(r => r.Version).Should().Equal("20240101_001", "20240102_001");
+        applied[0].Description.Should().Be("Create widgets");
+        applied.Should().OnlyContain(r => r.Success && r.ErrorMessage == null);
+        applied[0].AppliedAt.Should().BeCloseTo(before, TimeSpan.FromMinutes(1));
+        (await TableExistsAsync(context, "Widgets")).Should().BeTrue();
+        (await TableExistsAsync(context, "Gadgets")).Should().BeTrue();
+
+        await runner.RollbackToAsync("20240101_001");
+
+        var remaining = await runner.GetAppliedMigrationsAsync();
+        remaining.Select(r => r.Version).Should().Equal("20240101_001");
+        (await TableExistsAsync(context, "Widgets")).Should().BeTrue();
+        (await TableExistsAsync(context, "Gadgets")).Should().BeFalse();
+    }
+
+    private static async Task<bool> TableExistsAsync(IDatabaseContext context, string tableName)
+    {
+        var count = await context.ExecuteScalarAsync(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = @Name",
+            new Dictionary<string, object> { ["Name"] = tableName });
+        return Convert.ToInt64(count) > 0;
+    }
+
+    /// <summary>
+    /// Creates a single-column table on Up and drops it on Down.
+    /// </summary>
+    private sealed class SqliteTableMigration(string version, string description, string tableName) : IMigration
+    {
+        public string Version { get; } = version;
+        public string Description { get; } = description;
+
+        public Task UpAsync(IDatabaseContext context) =>
+            context.ExecuteNonQueryAsync($"CREATE TABLE {tableName} (Id INTEGER PRIMARY KEY, Name TEXT NOT NULL)");
+
+        public Task DownAsync(IDatabaseContext context) =>
+            context.ExecuteNonQueryAsync($"DROP TABLE {tableName}");
     }
 }
